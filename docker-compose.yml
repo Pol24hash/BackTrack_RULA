@@ -1,0 +1,14 @@
+services:
+  backend:
+    build: ./backend
+    volumes:
+      - ./models:/data/models
+      - ./data:/data/dataset
+    restart: unless-stopped
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:3000:80"   # this computer only
+    depends_on:
+      - backend
+    restart: unless-stopped

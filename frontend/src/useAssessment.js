@@ -1,0 +1,59 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+/* Opens the webcam, sends one frame at a time, and returns the latest result. */
+export default function useAssessment(videoRef) {
+  const [data, setData] = useState(null)
+  const [status, setStatus] = useState('Starting camera...')
+  const sock = useRef(null)
+
+  useEffect(() => {
+    let stream, timer, stopped = false
+    const grab = document.createElement('canvas')
+
+    const sendFrame = () => {
+      const v = videoRef.current, ws = sock.current
+      if (stopped || ws?.readyState !== WebSocket.OPEN) return
+      if (!v?.videoWidth) { timer = setTimeout(sendFrame, 100); return }
+      const k = Math.min(1, 960 / v.videoWidth)   // smaller frames are faster
+      grab.width = Math.round(v.videoWidth * k)
+      grab.height = Math.round(v.videoHeight * k)
+      grab.getContext('2d').drawImage(v, 0, 0, grab.width, grab.height)
+      grab.toBlob(b => b && ws.readyState === WebSocket.OPEN && ws.send(b), 'image/jpeg', 0.8)
+    }
+
+    const connect = () => {
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
+      sock.current = ws
+      ws.onopen = () => { setStatus('Connected'); sendFrame() }
+      ws.onmessage = e => { setData(JSON.parse(e.data)); timer = setTimeout(sendFrame, 30) }
+      ws.onclose = () => {
+        if (stopped) return
+        setData(null)
+        setStatus('Waiting for the backend (first start downloads the models)...')
+        timer = setTimeout(connect, 2000)
+      }
+    }
+
+    navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 } })
+      .then(s => {
+        if (stopped) return s.getTracks().forEach(t => t.stop())
+        stream = s
+        videoRef.current.srcObject = s
+        connect()
+      })
+      .catch(e => setStatus(`Camera error: ${e.message}. Close other camera apps and allow access.`))
+
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      sock.current?.close()
+      stream?.getTracks().forEach(t => t.stop())
+    }
+  }, [videoRef])
+
+  const send = useCallback(msg => {
+    if (sock.current?.readyState === WebSocket.OPEN) sock.current.send(JSON.stringify(msg))
+  }, [])
+
+  return { data, status, send }
+}
