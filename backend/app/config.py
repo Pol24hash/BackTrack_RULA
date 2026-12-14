@@ -8,6 +8,8 @@ YOLO_WEIGHTS = os.path.join(MODELS_DIR, "yolo11n-pose.pt")  # or your own .pt
 HAND_MODEL = os.path.join(MODELS_DIR, "hand_landmarker.task")
 MLP_MODEL = os.path.join(MODELS_DIR, "posture_mlp.joblib")
 DATASET = os.path.join(DATA_DIR, "dataset.csv")
+# CCTV stream address. Leave empty to use the browser webcam instead.
+CAMERA_URL = os.getenv("CAMERA_URL", "")
 
 KP_CONF = 0.5          # minimum keypoint confidence
 NEUTRAL_TOL = 5        # degrees treated as 0 for wrist and trunk

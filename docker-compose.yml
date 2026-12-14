@@ -1,6 +1,8 @@
 services:
   backend:
     build: ./backend
+    environment:
+      CAMERA_URL: ${CAMERA_URL:-}
     volumes:
       - ./models:/data/models
       - ./data:/data/dataset

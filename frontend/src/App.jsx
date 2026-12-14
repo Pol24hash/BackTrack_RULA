@@ -9,7 +9,7 @@ const CLASSES = [['upright', 'Upright'], ['leanback', 'Lean back'],
 
 export default function App() {
   const video = useRef(null)
-  const { data, status, send } = useAssessment(video)
+  const { data, status, source, send } = useAssessment(video)
   const [person, setPerson] = useState('p1')
   const [report, setReport] = useState('')
   const [training, setTraining] = useState(false)
@@ -35,7 +35,8 @@ export default function App() {
     setTraining(false)
   }
 
-  const note = data?.calibrating != null ? `Calibrating ${(data.calibrating * 100).toFixed(0)}%`
+  const note = data?.camera && data.camera !== 'ok' ? data.camera
+    : data?.calibrating != null ? `Calibrating ${(data.calibrating * 100).toFixed(0)}%`
     : data?.recording ? `Recording ${data.recording.replace('_', ' ')}: ${data.saved} frames`
     : data?.calibrated ? 'Calibrated' : connected ? 'Sit upright, then press Calibrate' : status
 
@@ -44,7 +45,9 @@ export default function App() {
       <div>
         <h1>BackTrack Posture Assessment</h1>
         <div className="stage">
-          <video ref={video} autoPlay playsInline muted />
+          <video ref={video} autoPlay playsInline muted
+            style={{ display: source === 'rtsp' ? 'none' : 'block' }} />
+          {data?.image && <img src={data.image} alt="CCTV live view" />}
           <Overlay data={data} />
         </div>
         <p className="note">{note}</p>

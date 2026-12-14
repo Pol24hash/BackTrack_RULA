@@ -128,6 +128,9 @@ class Session:
         frame = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         if frame is None:
             return {"error": "bad frame"}
+        return self.process_frame(frame)
+
+    def process_frame(self, frame):
         with self.models.lock:
             p, c = self.models.pose(frame)
             self.count += 1
