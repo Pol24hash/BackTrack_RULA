@@ -1,6 +1,11 @@
 services:
   backend:
     build: ./backend
+    environment:
+      CAMERA_URL: ${CAMERA_URL:-}
+      CAMERA_URL_2: ${CAMERA_URL_2:-}
+      CAMERA_URL_3: ${CAMERA_URL_3:-}
+      CAMERA_URL_4: ${CAMERA_URL_4:-}
     volumes:
       - ./models:/data/models
       - ./data:/data/dataset

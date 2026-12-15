@@ -9,12 +9,22 @@ HAND_MODEL = os.path.join(MODELS_DIR, "hand_landmarker.task")
 MLP_MODEL = os.path.join(MODELS_DIR, "posture_mlp.joblib")
 DATASET = os.path.join(DATA_DIR, "dataset.csv")
 
+# CCTV stream addresses: channel 1, 2, 3, 4. Leave CAMERA_URL empty to use the browser webcam.
+CAMERA_URLS = [u.strip() for u in (os.getenv("CAMERA_URL", ""), os.getenv("CAMERA_URL_2", ""),
+                                   os.getenv("CAMERA_URL_3", ""), os.getenv("CAMERA_URL_4", "")) if u.strip()]
+
+YOLO_IMGSZ = 480       # pose model input size: bigger = more accurate but slower (try 480, 640)
+HAND_EVERY = 2         # run the hand model on every Nth analysed picture
+STREAM_FPS = 15        # most pictures per second sent to the page
+
 KP_CONF = 0.5          # minimum keypoint confidence
 NEUTRAL_TOL = 5        # degrees treated as 0 for wrist and trunk
 SIDE_BEND_TOL = 10     # degrees of tilt that adds +1
-STATIC_MINUTES = 10    # same score this long adds +1 muscle use
+STATIC_MINUTES = 10    # same posture this long adds +1 muscle use
 
-# Defaults for the on-screen task settings
-MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0,
+# Things one camera cannot judge reliably: set them by hand
+MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0, abducted=0,
               arm_supported=0, neck_twist=0, trunk_twist=0, legs=1, load=0,
               arm_repeated=0, body_repeated=0, back_supported=0)
+# Trunk score used when the hips are hidden (shown as ASSUMED on screen)
+ASSUMED_TRUNK = 1

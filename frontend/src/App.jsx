@@ -1,71 +1,36 @@
-import { useEffect, useRef, useState } from 'react'
-import useAssessment from './useAssessment.js'
-import Overlay from './Overlay.jsx'
-import ScorePanel from './ScorePanel.jsx'
-import Settings from './Settings.jsx'
-
-const CLASSES = [['upright', 'Upright'], ['leanback', 'Lean back'],
-                 ['leaning_sideways', 'Leaning sideways'], ['slouching', 'Slouching']]
+import { useEffect, useState } from 'react'
+import CameraPanel from './CameraPanel.jsx'
 
 export default function App() {
-  const video = useRef(null)
-  const { data, status, send } = useAssessment(video)
-  const [person, setPerson] = useState('p1')
-  const [report, setReport] = useState('')
-  const [training, setTraining] = useState(false)
-  const [settings, setSettings] = useState({})
-  const connected = data !== null
+  const [count, setCount] = useState(1)   // number of CCTV channels the backend reads
+  const [view, setView] = useState('1')   // '1', '2', ... or 'both'
 
-  useEffect(() => { if (connected) send({ cmd: 'settings', values: settings }) }, [connected, settings, send])
+  useEffect(() => {
+    let stop = false, timer
+    const ask = () => fetch('/api/health').then(r => r.json())
+      .then(h => !stop && setCount(h.cameras || 1))
+      .catch(() => { timer = setTimeout(ask, 2000) })
+    ask()
+    return () => { stop = true; clearTimeout(timer) }
+  }, [])
 
-  // a reconnect starts a new session, so resend the participant ID
-  useEffect(() => { if (connected) send({ cmd: 'person', id: person }) }, [connected, send])
-
-  const train = async () => {
-    send({ cmd: 'record', label: null })
-    setTraining(true)
-    setReport('Training...')
-    try {
-      const res = await fetch('/api/train', { method: 'POST' })
-      const body = await res.json()
-      setReport(res.ok ? body.report : body.detail)
-    } catch {
-      setReport('Training failed. Check: docker compose logs backend')
-    }
-    setTraining(false)
-  }
-
-  const note = data?.calibrating != null ? `Calibrating ${(data.calibrating * 100).toFixed(0)}%`
-    : data?.recording ? `Recording ${data.recording.replace('_', ' ')}: ${data.saved} frames`
-    : data?.calibrated ? 'Calibrated' : connected ? 'Sit upright, then press Calibrate' : status
+  const shown = view === 'both' && count > 1 ? [1, 2] : [Number(view) <= count ? Number(view) || 1 : 1]
 
   return (
     <main>
-      <div>
-        <h1>BackTrack Posture Assessment</h1>
-        <div className="stage">
-          <video ref={video} autoPlay playsInline muted />
-          <Overlay data={data} />
-        </div>
-        <p className="note">{note}</p>
-        <div className="row">
-          <label>Participant <input value={person} maxLength={20}
-            onChange={e => { setPerson(e.target.value); send({ cmd: 'person', id: e.target.value }) }} /></label>
-          <button onClick={() => send({ cmd: 'calibrate' })} disabled={!connected}>Calibrate</button>
-        </div>
-        <div className="row">
-          <span>Record:</span>
-          {CLASSES.map(([id, name]) => (
-            <button key={id} className={data?.recording === id ? 'on' : ''} disabled={!data?.calibrated}
-              onClick={() => send({ cmd: 'record', label: id })}>{name}</button>
+      <h1>BackTrack Posture Assessment</h1>
+      {count > 1 && (
+        <div className="tabs">
+          {Array.from({ length: count }, (_, i) => (
+            <button key={i} className={shown.length === 1 && shown[0] === i + 1 ? 'on' : ''}
+              onClick={() => setView(String(i + 1))}>Channel {i + 1}</button>
           ))}
-          <button onClick={() => send({ cmd: 'record', label: null })} disabled={!data?.recording}>Stop</button>
-          <button onClick={train} disabled={training}>Train MLP</button>
+          <button className={shown.length > 1 ? 'on' : ''} onClick={() => setView('both')}>Channels 1 + 2</button>
         </div>
-        {report && <pre>{report}</pre>}
-        <Settings values={settings} onChange={setSettings} notes={data?.rula?.notes} />
+      )}
+      <div className={shown.length > 1 ? 'grid2' : ''}>
+        {shown.map(n => <CameraPanel key={n} cam={n} title={count > 1 ? `Channel ${n}` : ''} />)}
       </div>
-      <ScorePanel data={data} />
     </main>
   )
 }
