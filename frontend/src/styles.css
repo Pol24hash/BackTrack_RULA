@@ -1,7 +1,13 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: #0f172a; color: #e2e8f0; font-family: system-ui, sans-serif; }
-main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 20px; padding: 20px; }
-@media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+main { padding: 20px; }
+.panel { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 20px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+.grid2 .panel { grid-template-columns: 1fr; }
+@media (max-width: 900px) { .panel, .grid2 { grid-template-columns: 1fr; } }
+.tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.tabs button.on { background: #2563eb; }
+.camtitle { margin: 0 0 8px; }
 h1 { font-size: 1.3rem; margin: 0 0 12px; }
 h2 { font-size: 1.2rem; margin-top: 0; text-transform: capitalize; }
 section { background: #1e293b; padding: 16px; border-radius: 10px; align-self: start; }
@@ -11,6 +17,8 @@ canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
 button, input { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #475569; background: #334155; color: inherit; }
 input { width: 90px; }
+input[type=checkbox] { width: auto; }
+select { font: inherit; padding: 4px; background: #334155; color: inherit; border-radius: 6px; }
 button { cursor: pointer; }
 button:disabled { opacity: .4; cursor: default; }
 button.on { background: #dc2626; }
@@ -21,5 +29,3 @@ button.on { background: #dc2626; }
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #334155; }
 pre { white-space: pre-wrap; overflow-x: auto; }
-input[type=checkbox] { width: auto; }
-select { font: inherit; padding: 4px; background: #334155; color: inherit; border-radius: 6px; }

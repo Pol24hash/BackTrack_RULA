@@ -6,7 +6,7 @@ import cv2
 class Camera:
     def __init__(self, url):
         self.url = url
-        self.frame, self.seq = None, 0
+        self.frame, self.seq, self.ts = None, 0, 0.0
         self.status = "Connecting to the camera..."
         self.cond = threading.Condition()
         threading.Thread(target=self._run, daemon=True).start()
@@ -31,7 +31,7 @@ class Camera:
                     continue
                 fails = 0
                 with self.cond:
-                    self.frame, self.seq = frame, self.seq + 1
+                    self.frame, self.seq, self.ts = frame, self.seq + 1, time.time()
                     self.cond.notify_all()
             cap.release()
             self.status = "Lost the camera stream. Reconnecting..."

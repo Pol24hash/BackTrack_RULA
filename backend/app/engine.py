@@ -8,6 +8,32 @@ HAND_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
             "hand_landmarker/float16/latest/hand_landmarker.task")
 CALIB_FRAMES = 30
 
+class OneEuro:
+    """Smooths points: steady when still, almost no delay when moving (One Euro filter)."""
+    def __init__(self, min_cutoff=1.0, beta=0.03, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.t = self.x = self.dx = self.good = None
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        return 1.0 / (1.0 + 1.0 / (2 * np.pi * cutoff * dt))
+
+    def __call__(self, t, x, good):
+        if self.t is None:
+            self.t, self.x, self.dx, self.good = t, x.copy(), np.zeros_like(x), good.copy()
+            return x.copy()
+        dt = max(t - self.t, 1e-3)
+        a_d = self._alpha(self.d_cutoff, dt)
+        self.dx = a_d * (x - self.x) / dt + (1 - a_d) * self.dx
+        speed = np.linalg.norm(self.dx, axis=1, keepdims=True)
+        a = self._alpha(self.min_cutoff + self.beta * speed, dt)
+        new = a * x + (1 - a) * self.x
+        raw = ~(good & self.good)          # points that were not seen reliably: no smoothing
+        new[raw] = x[raw]
+        self.dx[raw] = 0
+        self.t, self.x, self.good = t, new, good.copy()
+        return new.copy()
+
 class Hold:
     """True once a score has stayed the same for STATIC_MINUTES."""
     def __init__(self):
@@ -48,7 +74,7 @@ class Models:
 
     def pose(self, frame):
         """Keypoints of the largest person, or (None, None)."""
-        r = self.yolo(frame, verbose=False, imgsz=480)[0]
+        r = self.yolo(frame, verbose=False, imgsz=config.YOLO_IMGSZ)[0]
         if r.keypoints is None or r.keypoints.conf is None or not len(r.boxes):
             return None, None
         b = r.boxes.xywh.cpu().numpy()
@@ -80,7 +106,7 @@ class Session:
     def __init__(self, models):
         self.models = models
         self.person = "p1"
-        self.base = self.calib = self.record = self.smooth = None
+        self.base = self.calib = self.record = self.filt = None
         self.saved = 0
         self.count, self.hand_cache = 0, []
         self.votes = collections.deque(maxlen=7)
@@ -134,19 +160,17 @@ class Session:
         with self.models.lock:
             p, c = self.models.pose(frame)
             self.count += 1
-            if p is not None and self.count % 2 == 1:   # hand model every 2nd frame
+            if p is not None and (self.count - 1) % config.HAND_EVERY == 0:   # hand model every Nth picture
                 self.hand_cache = self.models.find_hands(frame)
+        if p is None:
+            self.filt = None
         hands = match_hands(self.hand_cache, p, c) if p is not None else {}
 
         label, confidence, result, points = "no person", None, None, []
         if p is not None:
-            if self.smooth is not None:
-                keep = (self.smooth[1] >= config.KP_CONF) & (c >= config.KP_CONF)
-                # adaptive: steady when still, quick to follow when moving
-                move = np.linalg.norm(p - self.smooth[0], axis=1, keepdims=True)
-                alpha = np.clip(move / 30, 0.3, 1.0)
-                p[keep] = (alpha * p + (1 - alpha) * self.smooth[0])[keep]
-            self.smooth = (p.copy(), c.copy())
+            if self.filt is None:
+                self.filt = OneEuro()
+            p = self.filt(time.time(), p, c >= config.KP_CONF)   # steady when still, no delay when moving
             points = [p[i].round(1).tolist() if F.ok(c, i) else None for i in range(13)]
             if self.calib is not None:
                 self._calibrate(p, c)

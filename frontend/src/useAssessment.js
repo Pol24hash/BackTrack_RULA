@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 /* Connects to the backend. The backend decides the mode:
    "rtsp"    - it reads the CCTV stream and sends back frames and results
    "browser" - this page opens the webcam and sends frames to it */
-export default function useAssessment(videoRef) {
+export default function useAssessment(videoRef, cam = 1) {
   const [data, setData] = useState(null)
   const [status, setStatus] = useState('Connecting to the backend...')
   const [source, setSource] = useState(null)
@@ -26,12 +26,15 @@ export default function useAssessment(videoRef) {
     }
 
     const connect = () => {
-      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?cam=${cam}`)
       sock.current = ws
       ws.onopen = () => { setStatus('Connected'); if (mode === 'browser') sendFrame() }
       ws.onmessage = e => {
         setData(JSON.parse(e.data))
         if (mode === 'browser') timer = setTimeout(sendFrame, 30)
+        else requestAnimationFrame(() => {   // tell the backend this picture is on screen
+          if (ws.readyState === WebSocket.OPEN) ws.send('{"cmd":"ack"}')
+        })
       }
       ws.onclose = () => {
         if (stopped) return
@@ -71,7 +74,7 @@ export default function useAssessment(videoRef) {
       sock.current?.close()
       stream?.getTracks().forEach(t => t.stop())
     }
-  }, [videoRef])
+  }, [videoRef, cam])
 
   const send = useCallback(msg => {
     if (sock.current?.readyState === WebSocket.OPEN) sock.current.send(JSON.stringify(msg))
