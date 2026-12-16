@@ -4,7 +4,8 @@ main { padding: 20px; }
 .panel { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 20px; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
 .grid2 .panel { grid-template-columns: 1fr; }
-@media (max-width: 900px) { .panel, .grid2 { grid-template-columns: 1fr; } }
+.grid3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 900px) { .panel, .grid2, .grid3 { grid-template-columns: 1fr; } }
 .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .tabs button.on { background: #2563eb; }
 .camtitle { margin: 0 0 8px; }
@@ -29,3 +30,27 @@ button.on { background: #dc2626; }
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; padding: 4px 6px; border-bottom: 1px solid #334155; }
 pre { white-space: pre-wrap; overflow-x: auto; }
+.plain > summary { display: none; }
+/* three cameras on one screen: 2 on top, 1 centred below, all the same size */
+main.fit { height: 100vh; display: flex; flex-direction: column; padding: 8px 12px; overflow: hidden; }
+.fit h1 { font-size: 1rem; margin-bottom: 6px; }
+.fit .tabs { margin-bottom: 6px; }
+.fit .grid3 { flex: 1; min-height: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 10px; font-size: 12px; }
+.fit .grid3 > .panel { grid-column: span 2; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); grid-template-rows: minmax(0, 1fr); gap: 8px; min-height: 0; }
+.fit .grid3 > .panel:nth-child(3) { grid-column: 2 / span 2; }
+.fit .panel > div { display: flex; flex-direction: column; min-height: 0; position: relative; }
+.fit .stage { flex: 1; min-height: 0; }
+.fit video, .fit img, .fit canvas { width: 100%; height: 100%; object-fit: contain; }
+.fit .camtitle { font-size: .9rem; margin: 0 0 2px; }
+.fit .note { margin: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fit .row { margin-bottom: 2px; gap: 4px; }
+.fit button, .fit input, .fit select { padding: 1px 6px; }
+.fit .more[open] { position: absolute; inset: auto 0 0 0; max-height: 100%; overflow: auto; background: #1e293b; padding: 6px; z-index: 5; }
+.fit section { align-self: stretch; overflow: auto; padding: 6px; min-height: 0; }
+.fit section h2 { font-size: .85rem; margin: 0 0 3px; }
+.fit section .score { padding: 2px 8px; margin-bottom: 3px; line-height: 1.15; }
+.fit section .score strong { font-size: 1.5rem; }
+.fit td, .fit th { padding: 0 4px; line-height: 1.25; font-size: 11px; }
+.fit section pre { margin: 3px 0; font-size: 10px; }
+.fit section > div:not(.score), .fit section .note { display: none; }  /* wrist maths: see single view */
+@media (max-height: 750px) { .fit section pre { display: none; } }

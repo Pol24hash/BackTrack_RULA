@@ -13,6 +13,13 @@ export default function ScorePanel({ data }) {
     <section>
       <h2>Posture: {data?.posture?.replace('_', ' ') ?? '—'}
         {data?.confidence != null && <small> {(data.confidence * 100).toFixed(0)}%</small>}</h2>
+      {data?.combined && (
+        <div className={`score ${level(data.combined.final)}`}>
+          <strong>{data.combined.final}</strong>
+          <span>Both cameras<br />{data.combined.action}</span>
+        </div>
+      )}
+      {r && data?.combined && <p className="note">Below: this camera only.</p>}
       {!r && <p>Calibrate and keep your head, shoulders and at least one arm visible.</p>}
       {r && <>
         <div className={`score ${level(r.final)}`}>
