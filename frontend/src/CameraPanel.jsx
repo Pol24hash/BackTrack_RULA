@@ -7,10 +7,10 @@ import Settings from './Settings.jsx'
 const CLASSES = [['upright', 'Upright'], ['leanback', 'Lean back'],
                  ['leaning_sideways', 'Leaning sideways'], ['slouching', 'Slouching']]
 
-export default function CameraPanel({ cam, title }) {
+export default function CameraPanel({ cam, title, compact }) {
   const video = useRef(null)
   const { data, status, source, send } = useAssessment(video, cam)
-  const [person, setPerson] = useState(cam === 1 ? 'p1' : `p1-ch${cam}`)
+  const [person, setPerson] = useState('p1')
   const [report, setReport] = useState('')
   const [training, setTraining] = useState(false)
   const [settings, setSettings] = useState({})
@@ -56,6 +56,8 @@ export default function CameraPanel({ cam, title }) {
             onChange={e => { setPerson(e.target.value); send({ cmd: 'person', id: e.target.value }) }} /></label>
           <button onClick={() => send({ cmd: 'calibrate' })} disabled={!connected}>Calibrate</button>
         </div>
+        <details className={compact ? 'more' : 'plain'} open={compact ? undefined : true}>
+        <summary>Record and settings</summary>
         <div className="row">
           <span>Record:</span>
           {CLASSES.map(([id, name]) => (
@@ -67,6 +69,7 @@ export default function CameraPanel({ cam, title }) {
         </div>
         {report && <pre>{report}</pre>}
         <Settings values={settings} onChange={setSettings} notes={data?.rula?.notes} />
+        </details>
       </div>
       <ScorePanel data={data} />
     </div>

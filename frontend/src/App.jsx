@@ -3,7 +3,7 @@ import CameraPanel from './CameraPanel.jsx'
 
 export default function App() {
   const [count, setCount] = useState(1)   // number of CCTV channels the backend reads
-  const [view, setView] = useState('1')   // '1', '2', ... or 'both'
+  const [view, setView] = useState('all')   // '1', '2', ..., 'both' or 'all'
 
   useEffect(() => {
     let stop = false, timer
@@ -14,10 +14,10 @@ export default function App() {
     return () => { stop = true; clearTimeout(timer) }
   }, [])
 
-  const shown = view === 'both' && count > 1 ? [1, 2] : [Number(view) <= count ? Number(view) || 1 : 1]
+  const shown = view === 'all' && count > 2 ? [1, 2, 3] : view === 'both' && count > 1 ? [1, 2] : [Number(view) <= count ? Number(view) || 1 : 1]
 
   return (
-    <main>
+    <main className={shown.length > 2 ? 'fit' : ''}>
       <h1>BackTrack Posture Assessment</h1>
       {count > 1 && (
         <div className="tabs">
@@ -25,11 +25,12 @@ export default function App() {
             <button key={i} className={shown.length === 1 && shown[0] === i + 1 ? 'on' : ''}
               onClick={() => setView(String(i + 1))}>Channel {i + 1}</button>
           ))}
-          <button className={shown.length > 1 ? 'on' : ''} onClick={() => setView('both')}>Channels 1 + 2</button>
+          <button className={shown.length === 2 ? 'on' : ''} onClick={() => setView('both')}>Channels 1 + 2</button>
+          {count > 2 && <button className={shown.length === 3 ? 'on' : ''} onClick={() => setView('all')}>Channels 1 + 2 + 3</button>}
         </div>
       )}
-      <div className={shown.length > 1 ? 'grid2' : ''}>
-        {shown.map(n => <CameraPanel key={n} cam={n} title={count > 1 ? `Channel ${n}` : ''} />)}
+      <div className={shown.length > 2 ? 'grid2 grid3' : shown.length > 1 ? 'grid2' : ''}>
+        {shown.map(n => <CameraPanel key={n} cam={n} compact={shown.length > 2} title={count > 1 ? `Channel ${n}` : ''} />)}
       </div>
     </main>
   )

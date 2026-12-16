@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 import cv2
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
-from app import config
+from app import config, fuse
 from app.camera import Camera
 from app.engine import Models, Session
 from app.trainer import train
@@ -42,6 +42,8 @@ async def stream(sock, session, camera, flow):
     def work(frame, ts):
         t = time.time()
         out = session.process_frame(frame)
+        fuse.update(session.cam, session.person, out["rula"], session.settings)
+        out["combined"] = fuse.combine() if session.cam < 3 else None   # channels 1 + 2 only
         out["ms"] = round((time.time() - t) * 1000)
         _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
         out["image"] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
@@ -83,6 +85,10 @@ async def stream(sock, session, camera, flow):
         raise
     except Exception as e:  # browser closed, or a processing error
         print("stream stopped:", repr(e), flush=True)
+        try:
+            await sock.close(code=1011)   # so the page reconnects instead of freezing
+        except Exception:
+            pass
 
 @app.websocket("/ws")
 async def ws(sock: WebSocket):
@@ -98,7 +104,7 @@ async def ws(sock: WebSocket):
             return
         camera = cameras[int(n) - 1]
     await sock.accept()
-    session = Session(models)
+    session = Session(models, cameras.index(camera) + 1 if camera else 1)
     flow = {"gate": False, "ack": asyncio.Event()}   # gate switches on when the page starts confirming
     flow["ack"].set()
     pump = asyncio.create_task(stream(sock, session, camera, flow)) if camera else None

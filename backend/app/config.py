@@ -13,11 +13,11 @@ DATASET = os.path.join(DATA_DIR, "dataset.csv")
 CAMERA_URLS = [u.strip() for u in (os.getenv("CAMERA_URL", ""), os.getenv("CAMERA_URL_2", ""),
                                    os.getenv("CAMERA_URL_3", ""), os.getenv("CAMERA_URL_4", "")) if u.strip()]
 
-YOLO_IMGSZ = 480       # pose model input size: bigger = more accurate but slower (try 480, 640)
-HAND_EVERY = 2         # run the hand model on every Nth analysed picture
-STREAM_FPS = 15        # most pictures per second sent to the page
+YOLO_IMGSZ = 352       # pose model input size: bigger = more accurate but slower (try 480, 640)
+HAND_EVERY = 3         # run the hand model on every Nth analysed picture
+STREAM_FPS = 6        # most pictures per second sent to the page
 
-KP_CONF = 0.5          # minimum keypoint confidence
+KP_CONF = 0.4          # minimum keypoint confidence
 NEUTRAL_TOL = 5        # degrees treated as 0 for wrist and trunk
 SIDE_BEND_TOL = 10     # degrees of tilt that adds +1
 STATIC_MINUTES = 10    # same posture this long adds +1 muscle use

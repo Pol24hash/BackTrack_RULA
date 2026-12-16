@@ -27,8 +27,9 @@ def head_point(p, c):
     return p[ids].mean(axis=0)
 
 def snapshot(p, c):
-    """Values needed for calibration. None if head or shoulders are hidden."""
-    if not ok(c, NOSE, LSH, RSH):
+    """Values needed for calibration. None if the shoulders or the whole head are hidden.
+    The nose is optional, so cameras behind the person work."""
+    if not ok(c, LSH, RSH) or not any(c[i] >= config.KP_CONF for i in (NOSE, LEAR, REAR)):
         return None
     mid = (p[LSH] + p[RSH]) / 2
     v = head_point(p, c) - mid
@@ -118,6 +119,8 @@ def assess(p, c, hands, base, settings, posture, static_arm=False, static_body=F
     neck_deg, pitch = abs(now["neck"] - base["neck"]), 0.0
     if now["pitch"] is not None and base["pitch"] is not None:
         pitch = float(np.degrees(np.arcsin(np.clip((now["pitch"] - base["pitch"]) / NOSE_DEPTH, -1, 1))))
+    if now["pitch"] is None or base["pitch"] is None:
+        notes.append("Face hidden: forward neck bend NOT measured")
     if pitch > neck_deg:
         neck_deg = pitch
         notes.append("Neck angle estimated from head pitch")

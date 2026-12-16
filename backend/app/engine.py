@@ -7,6 +7,7 @@ CLASSES = ["upright", "leanback", "leaning_sideways", "slouching"]
 HAND_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
             "hand_landmarker/float16/latest/hand_landmarker.task")
 CALIB_FRAMES = 30
+BASES = {}   # (camera, participant) -> (baseline, seat position); survives tab switches
 
 class OneEuro:
     """Smooths points: steady when still, almost no delay when moving (One Euro filter)."""
@@ -38,9 +39,13 @@ class Hold:
     """True once a score has stayed the same for STATIC_MINUTES."""
     def __init__(self):
         self.value, self.since, self.changed = None, time.time(), None
+        self.seen = 0.0
 
     def update(self, value):
         now = time.time()
+        if now - self.seen > 5:     # nobody was scored for a while: start again
+            self.value = self.changed = None
+        self.seen = now
         if value == self.value:
             self.changed = None
         elif self.value is None or (self.changed and now - self.changed > 5):
@@ -72,15 +77,22 @@ class Models:
         if os.path.exists(config.MLP_MODEL):
             self.mlp = joblib.load(config.MLP_MODEL)
 
-    def pose(self, frame):
-        """Keypoints of the largest person, or (None, None)."""
+    def pose(self, frame, seat=None):
+        """(keypoints, confidence, box) of the person in the calibrated seat,
+        or of the largest person before calibration. Nones if not found."""
         r = self.yolo(frame, verbose=False, imgsz=config.YOLO_IMGSZ)[0]
         if r.keypoints is None or r.keypoints.conf is None or not len(r.boxes):
-            return None, None
+            return None, None, None
         b = r.boxes.xywh.cpu().numpy()
-        i = int(np.argmax(b[:, 2] * b[:, 3]))
+        if seat is None:
+            i = int(np.argmax(b[:, 2] * b[:, 3]))
+        else:
+            d = np.linalg.norm(b[:, :2] - seat[:2], axis=1)
+            i = int(np.argmin(d))
+            if d[i] > 0.75 * seat[2]:   # only other people are visible
+                return None, None, None
         return (r.keypoints.xy[i].cpu().numpy().astype(float),
-                r.keypoints.conf[i].cpu().numpy())
+                r.keypoints.conf[i].cpu().numpy(), b[i])
 
     def find_hands(self, frame):
         img = self.mp.Image(image_format=self.mp.ImageFormat.SRGB,
@@ -103,8 +115,9 @@ def match_hands(found, p, c):
     return out
 
 class Session:
-    def __init__(self, models):
-        self.models = models
+    def __init__(self, models, cam=1):
+        self.models, self.cam = models, cam
+        self.seat, self.boxes = None, []
         self.person = "p1"
         self.base = self.calib = self.record = self.filt = None
         self.saved = 0
@@ -121,6 +134,8 @@ class Session:
             self.settings = {k: int(v) for k, v in values.items() if k in config.MANUAL}
         elif cmd == "calibrate":
             self.calib, self.base, self.record = [], None, None
+            self.seat, self.boxes = None, []
+            BASES.pop((self.cam, self.person), None)
             self.votes.clear()
         elif cmd == "record":
             label = msg.get("label")
@@ -128,7 +143,10 @@ class Session:
             self.saved = 0
         elif cmd == "person":
             self.person = str(msg.get("id", ""))[:20] or "p1"
-            self.base = self.calib = self.record = None  # new person, new baseline
+            self.calib = self.record = None
+            self.base, self.seat = BASES.get((self.cam, self.person), (None, None))
+            self.arm_hold, self.body_hold, self.static = Hold(), Hold(), (False, False)
+            self.votes.clear()
 
     def _calibrate(self, p, c):
         s = F.snapshot(p, c)
@@ -140,6 +158,8 @@ class Session:
                 vals = [s[k] for s in self.calib if s[k] is not None]
                 self.base[k] = np.median(vals, axis=0) if vals else None
             self.calib = None
+            self.seat = np.median(self.boxes, axis=0)
+            BASES[(self.cam, self.person)] = (self.base, self.seat)
 
     def _save(self, feat):
         new = not os.path.exists(config.DATASET)
@@ -158,7 +178,7 @@ class Session:
 
     def process_frame(self, frame):
         with self.models.lock:
-            p, c = self.models.pose(frame)
+            p, c, box = self.models.pose(frame, self.seat)
             self.count += 1
             if p is not None and (self.count - 1) % config.HAND_EVERY == 0:   # hand model every Nth picture
                 self.hand_cache = self.models.find_hands(frame)
@@ -173,6 +193,7 @@ class Session:
             p = self.filt(time.time(), p, c >= config.KP_CONF)   # steady when still, no delay when moving
             points = [p[i].round(1).tolist() if F.ok(c, i) else None for i in range(13)]
             if self.calib is not None:
+                self.boxes.append(box)
                 self._calibrate(p, c)
             feat = F.mlp_features(p, c, self.base)
             label = "not calibrated" if self.base is None else "uncertain"
