@@ -2,9 +2,11 @@ import asyncio, base64, json, time
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 import cv2
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 from fastapi.concurrency import run_in_threadpool
-from app import config, fuse
+from app import config, dvr, fuse
 from app.camera import Camera
 from app.engine import Models, Session
 from app.trainer import train
@@ -25,6 +27,65 @@ app = FastAPI(lifespan=lifespan)
 def health():
     return {"ready": models is not None, "mlp": models.mlp is not None,
             "source": "rtsp" if cameras else "browser", "cameras": max(1, len(cameras))}
+
+async def dvr_call(fn, *args, **kw):
+    try:
+        return await run_in_threadpool(fn, *args, **kw)
+    except dvr.DvrError as e:
+        raise HTTPException(502, str(e))
+
+class ConfigChange(BaseModel):
+    name: str
+    changes: dict[str, str]
+    confirm_network: bool = False
+
+class TimeChange(BaseModel):
+    time: str
+
+@app.get("/api/dvr/info")
+async def dvr_info(): return await dvr_call(dvr.info)
+
+@app.get("/api/dvr/config/{name}")
+async def dvr_get(name: str): return await dvr_call(dvr.get_config, name)
+
+@app.post("/api/dvr/config")
+async def dvr_set(c: ConfigChange):
+    await dvr_call(dvr.set_config, c.name, c.changes, c.confirm_network)
+    return {"ok": True}
+
+@app.get("/api/dvr/time")
+async def dvr_time(): return {"time": await dvr_call(dvr.get_time)}
+
+@app.post("/api/dvr/time")
+async def dvr_set_time(t: TimeChange):
+    await dvr_call(dvr.set_time, t.time)
+    return {"ok": True}
+
+@app.get("/api/dvr/snapshot/{channel}")
+async def dvr_snapshot(channel: int):
+    return Response(await dvr_call(dvr.snapshot, channel), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+@app.get("/api/live/{n}")
+async def live(n: int):
+    """Plain live picture of one channel (no analysis), for checking picture settings."""
+    if not 1 <= n <= len(cameras):
+        raise HTTPException(404, "No such camera channel")
+    cam = cameras[n - 1]
+
+    async def frames():
+        last = -1
+        while True:
+            last, frame = await run_in_threadpool(cam.wait_new, last, 2.0)
+            if frame is None:
+                continue
+            if frame.shape[1] > 960:
+                frame = cv2.resize(frame, (960, round(frame.shape[0] * 960 / frame.shape[1])))
+            _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
+            yield b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(buf) + buf.tobytes() + b"\r\n"
+            await asyncio.sleep(0.15)   # about 6 pictures per second at most
+
+    return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 @app.post("/api/train")
 def train_model():
