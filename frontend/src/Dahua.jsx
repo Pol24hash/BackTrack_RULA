@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
+import Assessment from './Assessment.jsx'
+import { ScheduleTab, SeatsTab, UsersTab } from './AdminTabs.jsx'
 import { ConfigTab, ImageTab, InfoTab, SnapshotTab, TimeTab } from './DvrTabs.jsx'
 
 // Sections follow the layout of the Dahua XVR web menu. Setting names can differ between DVR models.
 const cfg = (...names) => () => <ConfigTab names={names} />
 export const SECTIONS = [
+  { key: 'posture', icon: '🧍', name: 'Posture Assessment', tabs: [['Calibrate & train', Assessment]] },
+  { key: 'users', icon: '👥', name: 'Users', tabs: [['Accounts', UsersTab]] },
+  { key: 'schedule', icon: '🗓️', name: 'Schedule', tabs: [['Monitoring schedule', ScheduleTab]] },
+  { key: 'seats', icon: '🪑', name: 'Seat plan', tabs: [['Floor plan', SeatsTab]] },
   { key: 'camera', icon: '🎥', name: 'Camera', tabs: [
     ['Encode (audio/video)', cfg('Encode')], ['Image (per channel)', ImageTab], ['Snapshot', SnapshotTab], ['Overlay', cfg('VideoWidget')]] },
   { key: 'network', icon: '🌐', name: 'Network', tabs: [
@@ -30,7 +36,7 @@ export function ContextMenu({ at, items, close }) {
   )
 }
 
-export function MainMenu({ section, setSection, back }) {
+export function MainMenu({ section, setSection, back, logout }) {
   const sec = SECTIONS.find(s => s.key === section)
   const [tab, setTab] = useState(0)
   useEffect(() => setTab(0), [section])
@@ -38,8 +44,9 @@ export function MainMenu({ section, setSection, back }) {
     <div className="mainmenu">
       <header>
         <button onClick={back}>{sec ? '‹ Back' : '‹ Live'}</button>
-        <strong>{sec ? `Main Menu › ${sec.name}` : 'Main Menu'}</strong>
+        <strong>{sec ? `Admin Dashboard › ${sec.name}` : 'Admin Dashboard'}</strong>
         <span className="hint">Right-click = back</span>
+        <button onClick={logout}>Log out</button>
       </header>
       {!sec ? (
         <div className="tiles">

@@ -8,6 +8,7 @@ HAND_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
             "hand_landmarker/float16/latest/hand_landmarker.task")
 CALIB_FRAMES = 30
 BASES = {}   # (camera, participant) -> (baseline, seat position); survives tab switches
+ACTIVE = {}  # camera -> {"person", "settings"} last chosen by an administrator; view-only pages follow it
 
 class OneEuro:
     """Smooths points: steady when still, almost no delay when moving (One Euro filter)."""
@@ -115,8 +116,8 @@ def match_hands(found, p, c):
     return out
 
 class Session:
-    def __init__(self, models, cam=1):
-        self.models, self.cam = models, cam
+    def __init__(self, models, cam=1, viewer=False):
+        self.models, self.cam, self.viewer = models, cam, viewer   # a viewer only watches: it cannot calibrate, record or change settings
         self.seat, self.boxes = None, []
         self.person = "p1"
         self.base = self.calib = self.record = self.filt = None
@@ -127,11 +128,29 @@ class Session:
         self.arm_hold, self.body_hold = Hold(), Hold()
         self.static = (False, False)
 
+    def _follow(self):
+        """View-only sessions use the calibration, participant and task settings the administrator set."""
+        a = ACTIVE.get(self.cam, {})
+        person = a.get("person", self.person)
+        if person != self.person:
+            self.person = person
+            self.arm_hold, self.body_hold, self.static = Hold(), Hold(), (False, False)
+            self.votes.clear()
+        self.settings = a.get("settings", self.settings)
+        entry = BASES.get((self.cam, self.person))
+        if entry is None:
+            self.base = self.seat = None
+        elif entry[0] is not self.base:
+            self.base, self.seat = entry
+
     def command(self, msg):
+        if self.viewer:
+            return
         cmd = msg.get("cmd")
         if cmd == "settings":
             values = msg.get("values", {})
             self.settings = {k: int(v) for k, v in values.items() if k in config.MANUAL}
+            ACTIVE.setdefault(self.cam, {})["settings"] = self.settings
         elif cmd == "calibrate":
             self.calib, self.base, self.record = [], None, None
             self.seat, self.boxes = None, []
@@ -143,6 +162,7 @@ class Session:
             self.saved = 0
         elif cmd == "person":
             self.person = str(msg.get("id", ""))[:20] or "p1"
+            ACTIVE.setdefault(self.cam, {})["person"] = self.person
             self.calib = self.record = None
             self.base, self.seat = BASES.get((self.cam, self.person), (None, None))
             self.arm_hold, self.body_hold, self.static = Hold(), Hold(), (False, False)
@@ -177,6 +197,8 @@ class Session:
         return self.process_frame(frame)
 
     def process_frame(self, frame):
+        if self.viewer:
+            self._follow()
         with self.models.lock:
             p, c, box = self.models.pose(frame, self.seat)
             self.count += 1

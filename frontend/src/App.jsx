@@ -1,66 +1,68 @@
 import { useEffect, useState } from 'react'
-import CameraPanel from './CameraPanel.jsx'
 import { createPortal } from 'react-dom'
+import Tile from './Tile.jsx'
 import { ContextMenu, MainMenu } from './Dahua.jsx'
+import LoginModal from './LoginModal.jsx'
+import { get, post } from './api.js'
 
+// Home page = view only: the live posture monitoring of every camera, like a CCTV wall.
+// Calibrating, recording, training and every setting live in the Admin Dashboard (login needed).
 export default function App() {
-  const [count, setCount] = useState(1)   // number of CCTV channels the backend reads
-  const [view, setView] = useState('all')   // '1', '2', ..., 'both' or 'all'
+  const [count, setCount] = useState(1)           // number of CCTV channels the backend reads
+  const [view, setView] = useState(null)          // which channels the wall shows: a list like [1, 3], or null = all
+  const [screen, setScreen] = useState(null)      // null = live monitoring, 'menu' = admin dashboard, or a section key
+  const [login, setLogin] = useState(false)       // the username/password popup
+  const [ctx, setCtx] = useState(null)            // {x, y} of the open right-click menu
 
-  const [screen, setScreen] = useState(null)   // null = live view, 'menu' = main menu, or a section key
-  const [ctx, setCtx] = useState(null)         // {x, y} of the open right-click menu
-
-  // Like the Dahua recorder: right-click in live view opens the menu, anywhere else it goes back one level
+  // Like the Dahua recorder: right-click on the live wall opens the menu, anywhere else it goes back one level
   const onContext = e => {
     if (e.target.closest('input, textarea, select')) return
     e.preventDefault()
-    if (screen) setScreen(screen === 'menu' ? null : 'menu')
+    if (login) setLogin(false)
+    else if (screen) setScreen(screen === 'menu' ? null : 'menu')
     else setCtx({ x: e.clientX, y: e.clientY })
   }
   useEffect(() => {
-    const esc = e => { if (e.key !== 'Escape') return; if (ctx) setCtx(null); else if (screen) setScreen(screen === 'menu' ? null : 'menu') }
+    const esc = e => { if (e.key !== 'Escape') return; if (login) setLogin(false); else if (ctx) setCtx(null); else if (screen) setScreen(screen === 'menu' ? null : 'menu') }
     const shut = () => setCtx(null)
     addEventListener('keydown', esc); addEventListener('resize', shut)
     return () => { removeEventListener('keydown', esc); removeEventListener('resize', shut) }
-  }, [ctx, screen])
+  }, [ctx, screen, login])
+
+  const openMenu = () => get('/api/auth/status').then(s => s.user?.role === 'admin' ? setScreen('menu') : setLogin(true)).catch(() => setLogin(true))
+  const logout = () => post('/api/auth/logout').finally(() => setScreen(null))
+  useEffect(() => { const lost = () => { setScreen(null); setLogin(true) }; addEventListener('auth-lost', lost); return () => removeEventListener('auth-lost', lost) }, [])
 
   useEffect(() => {
     let stop = false, timer
-    const ask = () => fetch('/api/health').then(r => r.json())
-      .then(h => !stop && setCount(h.cameras || 1))
-      .catch(() => { timer = setTimeout(ask, 2000) })
+    const ask = () => fetch('/api/health').then(r => r.json()).then(h => !stop && setCount(h.cameras || 1)).catch(() => { timer = setTimeout(ask, 2000) })
     ask()
     return () => { stop = true; clearTimeout(timer) }
   }, [])
 
-  const shown = view === 'all' && count > 2 ? [1, 2, 3] : view === 'both' && count > 1 ? [1, 2] : [Number(view) <= count ? Number(view) || 1 : 1]
-
+  const max = Math.min(count, 3)
+  const all = Array.from({ length: max }, (_, i) => i + 1)
+  const shown = view && view.every(n => n <= max) ? view : all
+  const same = list => list.length === shown.length && list.every((n, i) => n === shown[i])
+  const pick = list => ({ label: list.length === max && max > 1 ? `All channels (${list.join(', ')})` : list.length === 1 ? `Channel ${list[0]}` : `Channels ${list.join(' + ')}`,
+    on: same(list), run: () => setView(list.length === max ? null : list) })
+  const singles = all.map(n => [n])
+  const pairs = all.flatMap((a, i) => all.slice(i + 1).map(b => [a, b])).filter(p => p.length < max)
   const items = [
-    { label: 'Main Menu', run: () => setScreen('menu') }, '-',
-    ...Array.from({ length: count }, (_, i) => ({ label: `Channel ${i + 1}`, on: shown.length === 1 && shown[0] === i + 1, run: () => setView(String(i + 1)) })),
-    ...(count > 1 ? [{ label: 'Channels 1 + 2', on: shown.length === 2, run: () => setView('both') }] : []),
-    ...(count > 2 ? [{ label: 'All channels (1 + 2 + 3)', on: shown.length === 3, run: () => setView('all') }] : []), '-',
+    { label: 'Admin Dashboard', run: openMenu }, '-',
+    ...(max > 1 ? [pick(all), '-', ...singles.map(pick)] : []),
+    ...(pairs.length ? ['-', ...pairs.map(pick)] : []), ...(max > 1 ? ['-'] : []),
     { label: 'Full screen', run: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen() },
   ]
 
   return (
-    <main className={shown.length > 2 ? 'fit' : ''} onContextMenu={onContext} onClick={() => ctx && setCtx(null)}>
-      <h1>BackTrack Posture Assessment</h1>
-      {count > 1 && (
-        <div className="tabs">
-          {Array.from({ length: count }, (_, i) => (
-            <button key={i} className={shown.length === 1 && shown[0] === i + 1 ? 'on' : ''}
-              onClick={() => setView(String(i + 1))}>Channel {i + 1}</button>
-          ))}
-          <button className={shown.length === 2 ? 'on' : ''} onClick={() => setView('both')}>Channels 1 + 2</button>
-          {count > 2 && <button className={shown.length === 3 ? 'on' : ''} onClick={() => setView('all')}>Channels 1 + 2 + 3</button>}
-        </div>
-      )}
-      <div className={shown.length > 2 ? 'grid2 grid3' : shown.length > 1 ? 'grid2' : ''}>
-        {shown.map(n => <CameraPanel key={n} cam={n} compact={shown.length > 2} title={count > 1 ? `Channel ${n}` : ''} />)}
-      </div>
+    <main className="wall" onContextMenu={onContext} onClick={() => ctx && setCtx(null)}>
+      <div className="topbar"><h1>BackTrack Posture Monitoring</h1><button onClick={openMenu}>Admin</button></div>
+      {/* the live wall stops while the dashboard is open, so the cameras are not analysed twice */}
+      {!screen && <div className={`wallgrid n${shown.length}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
       {ctx && createPortal(<ContextMenu at={ctx} items={items} close={() => setCtx(null)} />, document.body)}
-      {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} />, document.body)}
+      {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} logout={logout} />, document.body)}
+      {login && createPortal(<LoginModal onDone={() => { setLogin(false); setScreen('menu') }} onClose={() => setLogin(false)} />, document.body)}
     </main>
   )
 }

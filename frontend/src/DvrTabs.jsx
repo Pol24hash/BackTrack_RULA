@@ -1,15 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-const get = async url => {
-  const r = await fetch(url), j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(j.detail || `Error ${r.status}`)
-  return j
-}
-const post = async (url, body) => {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) throw new Error(j.detail || `Error ${r.status}`)
-}
+import { get, post } from './api.js'
 
 // Shows a DVR setting as an editable table. names = one or more setting names to pick from.
 export function ConfigTab({ names }) {

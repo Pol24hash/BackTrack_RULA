@@ -2,11 +2,11 @@ import asyncio, base64, json, time
 from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 import cv2
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from fastapi.concurrency import run_in_threadpool
-from app import config, dvr, fuse
+from app import admin, auth, config, dvr, fuse
 from app.camera import Camera
 from app.engine import Models, Session
 from app.trainer import train
@@ -18,10 +18,13 @@ cameras = []   # one reader per CCTV channel: CAMERA_URL, CAMERA_URL_2, ...
 async def lifespan(app):
     global models
     models = Models()  # downloads the model files on first start
+    auth.init_db()
     cameras[:] = [Camera(url) for url in config.CAMERA_URLS]
     yield
 
 app = FastAPI(lifespan=lifespan)
+app.include_router(auth.router)
+app.include_router(admin.router)
 
 @app.get("/api/health")
 def health():
@@ -42,30 +45,30 @@ class ConfigChange(BaseModel):
 class TimeChange(BaseModel):
     time: str
 
-@app.get("/api/dvr/info")
+@app.get("/api/dvr/info", dependencies=[Depends(auth.require_admin)])
 async def dvr_info(): return await dvr_call(dvr.info)
 
-@app.get("/api/dvr/config/{name}")
+@app.get("/api/dvr/config/{name}", dependencies=[Depends(auth.require_admin)])
 async def dvr_get(name: str): return await dvr_call(dvr.get_config, name)
 
-@app.post("/api/dvr/config")
+@app.post("/api/dvr/config", dependencies=[Depends(auth.require_admin)])
 async def dvr_set(c: ConfigChange):
     await dvr_call(dvr.set_config, c.name, c.changes, c.confirm_network)
     return {"ok": True}
 
-@app.get("/api/dvr/time")
+@app.get("/api/dvr/time", dependencies=[Depends(auth.require_admin)])
 async def dvr_time(): return {"time": await dvr_call(dvr.get_time)}
 
-@app.post("/api/dvr/time")
+@app.post("/api/dvr/time", dependencies=[Depends(auth.require_admin)])
 async def dvr_set_time(t: TimeChange):
     await dvr_call(dvr.set_time, t.time)
     return {"ok": True}
 
-@app.get("/api/dvr/snapshot/{channel}")
+@app.get("/api/dvr/snapshot/{channel}", dependencies=[Depends(auth.require_admin)])
 async def dvr_snapshot(channel: int):
     return Response(await dvr_call(dvr.snapshot, channel), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
-@app.get("/api/live/{n}")
+@app.get("/api/live/{n}", dependencies=[Depends(auth.require_admin)])
 async def live(n: int):
     """Plain live picture of one channel (no analysis), for checking picture settings."""
     if not 1 <= n <= len(cameras):
@@ -87,7 +90,7 @@ async def live(n: int):
     return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
-@app.post("/api/train")
+@app.post("/api/train", dependencies=[Depends(auth.require_admin)])
 def train_model():
     try:
         report = train()
@@ -157,6 +160,12 @@ async def ws(sock: WebSocket):
     if origin and urlparse(origin).hostname not in ("localhost", "127.0.0.1"):
         await sock.close(code=1008)
         return
+    admin_mode = sock.query_params.get("mode") == "admin"   # only the dashboard may calibrate, record or train
+    if admin_mode:
+        u = auth.user_from_token(sock.cookies.get("session"))
+        if not u or u["role"] != "admin":
+            await sock.close(code=4401)
+            return
     camera = None
     if cameras:   # CCTV mode: /ws?cam=1 is channel 1, /ws?cam=2 is channel 2, ...
         n = sock.query_params.get("cam", "1")
@@ -165,7 +174,7 @@ async def ws(sock: WebSocket):
             return
         camera = cameras[int(n) - 1]
     await sock.accept()
-    session = Session(models, cameras.index(camera) + 1 if camera else 1)
+    session = Session(models, cameras.index(camera) + 1 if camera else 1, viewer=not admin_mode)
     flow = {"gate": False, "ack": asyncio.Event()}   # gate switches on when the page starts confirming
     flow["ack"].set()
     pump = asyncio.create_task(stream(sock, session, camera, flow)) if camera else None
@@ -182,7 +191,7 @@ async def ws(sock: WebSocket):
                 if cmd.get("cmd") == "ack":
                     flow["gate"] = True
                     flow["ack"].set()
-                else:
+                elif admin_mode:   # view-only connections cannot send commands
                     session.command(cmd)
     except WebSocketDisconnect:
         pass

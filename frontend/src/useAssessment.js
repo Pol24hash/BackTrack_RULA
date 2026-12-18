@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 /* Connects to the backend. The backend decides the mode:
    "rtsp"    - it reads the CCTV stream and sends back frames and results
    "browser" - this page opens the webcam and sends frames to it */
-export default function useAssessment(videoRef, cam = 1) {
+export default function useAssessment(videoRef, cam = 1, mode_ = 'view') {
   const [data, setData] = useState(null)
   const [status, setStatus] = useState('Connecting to the backend...')
   const [source, setSource] = useState(null)
@@ -26,7 +26,7 @@ export default function useAssessment(videoRef, cam = 1) {
     }
 
     const connect = () => {
-      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?cam=${cam}`)
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?cam=${cam}&mode=${mode_}`)
       sock.current = ws
       ws.onopen = () => { setStatus('Connected'); if (mode === 'browser') sendFrame() }
       ws.onmessage = e => {
@@ -36,8 +36,9 @@ export default function useAssessment(videoRef, cam = 1) {
           if (ws.readyState === WebSocket.OPEN) ws.send('{"cmd":"ack"}')
         })
       }
-      ws.onclose = () => {
+      ws.onclose = e => {
         if (stopped) return
+        if (e.code === 4401) { stopped = true; window.dispatchEvent(new Event('auth-lost')); return }   // login ended
         setData(null)
         setStatus(waiting)
         timer = setTimeout(connect, 2000)
