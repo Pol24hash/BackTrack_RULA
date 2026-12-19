@@ -1,0 +1,69 @@
+diff --git a/frontend/src/App.jsx b/frontend/src/App.jsx
+index a6c202a..558c946 100644
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -10,6 +10,8 @@ import { get, post } from './api.js'
+ export default function App() {
+   const [count, setCount] = useState(1)           // number of CCTV channels the backend reads
+   const [view, setView] = useState(null)          // which channels the wall shows: a list like [1, 3], or null = all
++  const [fit, setFit] = useState(() => { try { return localStorage.getItem('picFit') || 'fill' } catch { return 'fill' } })   // fill = stretch, contain = keep shape, cover = crop
++  const choose = f => { setFit(f); try { localStorage.setItem('picFit', f) } catch {} }
+   const [screen, setScreen] = useState(null)      // null = live monitoring, 'menu' = admin dashboard, or a section key
+   const [login, setLogin] = useState(false)       // the username/password popup
+   const [ctx, setCtx] = useState(null)            // {x, y} of the open right-click menu
+@@ -52,6 +54,9 @@ export default function App() {
+     { label: 'Admin Dashboard', run: openMenu }, '-',
+     ...(max > 1 ? [pick(all), '-', ...singles.map(pick)] : []),
+     ...(pairs.length ? ['-', ...pairs.map(pick)] : []), ...(max > 1 ? ['-'] : []),
++    { label: 'Picture: stretch to fill', on: fit === 'fill', run: () => choose('fill') },
++    { label: 'Picture: keep shape', on: fit === 'contain', run: () => choose('contain') },
++    { label: 'Picture: crop to fill', on: fit === 'cover', run: () => choose('cover') }, '-',
+     { label: 'Full screen', run: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen() },
+   ]
+ 
+@@ -59,7 +64,7 @@ export default function App() {
+     <main className="wall" onContextMenu={onContext} onClick={() => ctx && setCtx(null)}>
+       <div className="topbar"><h1>BackTrack Posture Monitoring</h1><button onClick={openMenu}>Admin</button></div>
+       {/* the live wall stops while the dashboard is open, so the cameras are not analysed twice */}
+-      {!screen && <div className={`wallgrid n${shown.length}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
++      {!screen && <div className={`wallgrid n${shown.length} pic-${fit}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
+       {ctx && createPortal(<ContextMenu at={ctx} items={items} close={() => setCtx(null)} />, document.body)}
+       {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} logout={logout} />, document.body)}
+       {login && createPortal(<LoginModal onDone={() => { setLogin(false); setScreen('menu') }} onClose={() => setLogin(false)} />, document.body)}
+diff --git a/frontend/src/Tile.jsx b/frontend/src/Tile.jsx
+index d06f6da..b91e87b 100644
+--- a/frontend/src/Tile.jsx
++++ b/frontend/src/Tile.jsx
+@@ -15,14 +15,13 @@ export default function Tile({ cam, onZoom }) {
+   const [open, setOpen] = useState(false), [now, setNow] = useState(new Date())
+   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
+   const connected = data !== null
+-  const ar = data?.size ? data.size[0] / data.size[1] : 16 / 9   // the frame takes the camera's own shape, so the picture touches the border
+   const combined = data?.combined?.final, final = combined ?? data?.rula?.final
+   const message = data?.camera && data.camera !== 'ok' ? data.camera
+     : !connected ? status
+     : !data?.calibrated ? 'Waiting for an administrator to calibrate this camera' : ''
+   return (
+     <div className="cell">
+-      <div className={`frame ${open ? 'open' : ''}`} style={{ '--ar': ar }} onClick={() => setOpen(!open)} onDoubleClick={onZoom} title="Click: score details. Double-click: fill the screen">
++      <div className={`frame ${open ? 'open' : ''}`} onClick={() => setOpen(!open)} onDoubleClick={onZoom} title="Click: score details. Double-click: fill the screen">
+         <video ref={video} autoPlay playsInline muted style={{ display: source === 'rtsp' ? 'none' : 'block' }} />
+         {data?.image && <img src={data.image} alt={`CCTV${pad(cam)}`} />}
+         <Overlay data={data} />
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index d7baa05..bdd524e 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -153,8 +153,10 @@ main.wall { height: 100vh; display: flex; flex-direction: column; padding: 4px 8
+ .wallgrid.n3 { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+ .wallgrid.n3 > :nth-child(1) { grid-column: 1 / 3; } .wallgrid.n3 > :nth-child(2) { grid-column: 3 / 5; } .wallgrid.n3 > :nth-child(3) { grid-column: 2 / 4; }  /* 3rd camera sits in the middle */
+ .cell { container-type: size; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; }
+-.frame { --ar: 1.7778; position: relative; width: min(100cqw, calc(100cqh * var(--ar))); aspect-ratio: var(--ar); background: #00030d; border: 1px solid rgba(219, 231, 255, .75); cursor: pointer; overflow: hidden; }
+-.frame video, .frame img, .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
++.frame { position: relative; width: 100%; height: 100%; background: #00030d; border: 1px solid rgba(219, 231, 255, .75); cursor: pointer; overflow: hidden; }
++.frame video, .frame img, .frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }   /* stretch: the picture fills the whole frame */
++.pic-contain .frame video, .pic-contain .frame img, .pic-contain .frame canvas { object-fit: contain; }
++.pic-cover .frame video, .pic-cover .frame img, .pic-cover .frame canvas { object-fit: cover; }
+ .corner { position: absolute; width: 16px; height: 16px; border: 0 solid rgba(255, 255, 255, .9); pointer-events: none; }
+ .corner.tl { top: 14px; left: 14px; border-top-width: 1px; border-left-width: 1px; } .corner.tr { top: 14px; right: 14px; border-top-width: 1px; border-right-width: 1px; }
+ .corner.bl { bottom: 14px; left: 14px; border-bottom-width: 1px; border-left-width: 1px; } .corner.br { bottom: 14px; right: 14px; border-bottom-width: 1px; border-right-width: 1px; }

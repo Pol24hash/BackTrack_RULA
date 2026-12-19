@@ -10,6 +10,8 @@ import { get, post } from './api.js'
 export default function App() {
   const [count, setCount] = useState(1)           // number of CCTV channels the backend reads
   const [view, setView] = useState(null)          // which channels the wall shows: a list like [1, 3], or null = all
+  const [fit, setFit] = useState(() => { try { return localStorage.getItem('picFit') || 'fill' } catch { return 'fill' } })   // fill = stretch, contain = keep shape, cover = crop
+  const choose = f => { setFit(f); try { localStorage.setItem('picFit', f) } catch {} }
   const [screen, setScreen] = useState(null)      // null = live monitoring, 'menu' = admin dashboard, or a section key
   const [login, setLogin] = useState(false)       // the username/password popup
   const [ctx, setCtx] = useState(null)            // {x, y} of the open right-click menu
@@ -52,6 +54,9 @@ export default function App() {
     { label: 'Admin Dashboard', run: openMenu }, '-',
     ...(max > 1 ? [pick(all), '-', ...singles.map(pick)] : []),
     ...(pairs.length ? ['-', ...pairs.map(pick)] : []), ...(max > 1 ? ['-'] : []),
+    { label: 'Picture: stretch to fill', on: fit === 'fill', run: () => choose('fill') },
+    { label: 'Picture: keep shape', on: fit === 'contain', run: () => choose('contain') },
+    { label: 'Picture: crop to fill', on: fit === 'cover', run: () => choose('cover') }, '-',
     { label: 'Full screen', run: () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen() },
   ]
 
@@ -59,7 +64,7 @@ export default function App() {
     <main className="wall" onContextMenu={onContext} onClick={() => ctx && setCtx(null)}>
       <div className="topbar"><h1>BackTrack Posture Monitoring</h1><button onClick={openMenu}>Admin</button></div>
       {/* the live wall stops while the dashboard is open, so the cameras are not analysed twice */}
-      {!screen && <div className={`wallgrid n${shown.length}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
+      {!screen && <div className={`wallgrid n${shown.length} pic-${fit}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
       {ctx && createPortal(<ContextMenu at={ctx} items={items} close={() => setCtx(null)} />, document.body)}
       {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} logout={logout} />, document.body)}
       {login && createPortal(<LoginModal onDone={() => { setLogin(false); setScreen('menu') }} onClose={() => setLogin(false)} />, document.body)}

@@ -15,14 +15,13 @@ export default function Tile({ cam, onZoom }) {
   const [open, setOpen] = useState(false), [now, setNow] = useState(new Date())
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
   const connected = data !== null
-  const ar = data?.size ? data.size[0] / data.size[1] : 16 / 9   // the frame takes the camera's own shape, so the picture touches the border
   const combined = data?.combined?.final, final = combined ?? data?.rula?.final
   const message = data?.camera && data.camera !== 'ok' ? data.camera
     : !connected ? status
     : !data?.calibrated ? 'Waiting for an administrator to calibrate this camera' : ''
   return (
     <div className="cell">
-      <div className={`frame ${open ? 'open' : ''}`} style={{ '--ar': ar }} onClick={() => setOpen(!open)} onDoubleClick={onZoom} title="Click: score details. Double-click: fill the screen">
+      <div className={`frame ${open ? 'open' : ''}`} onClick={() => setOpen(!open)} onDoubleClick={onZoom} title="Click: score details. Double-click: fill the screen">
         <video ref={video} autoPlay playsInline muted style={{ display: source === 'rtsp' ? 'none' : 'block' }} />
         {data?.image && <img src={data.image} alt={`CCTV${pad(cam)}`} />}
         <Overlay data={data} />
