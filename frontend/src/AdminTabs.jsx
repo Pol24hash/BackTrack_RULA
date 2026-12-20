@@ -38,7 +38,7 @@ export function UsersTab() {
             </td>
           </tr>))}
       </tbody></table>
-      <p className="note">Admin: manages this dashboard. User: the person who is monitored (can have a seat and a schedule). PT: staff account.</p>
+      <p className="note">Admin: manages this dashboard. User: the person who is monitored (can have a seat and a schedule, and logs in to see their own dashboard once they have a seat). PT: staff account.</p>
     </div>
   )
 }
@@ -122,12 +122,12 @@ function FloorPlan({ seats, selected, onPick }) {
 }
 
 export function SeatsTab() {
-  const [seats, setSeats] = useState([]), [users, setUsers] = useState([]), [sel, setSel] = useState(1), [msg, setMsg] = useState('')
+  const [seats, setSeats] = useState([]), [users, setUsers] = useState([]), [sel, setSel] = useState(1), [msg, setMsg] = useState(''), [cams, setCams] = useState(1)
   const load = () => {
     get('/api/admin/seats').then(setSeats).catch(e => setMsg(e.message))
     get('/api/admin/users').then(u => setUsers(u.filter(x => x.role === 'user' && x.active))).catch(() => {})
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => { load(); get('/api/health').then(h => setCams(h.cameras || 1)).catch(() => {}) }, [])
   const seat = seats.find(s => s.id === sel)
   const change = async body => { try { await put(`/api/admin/seats/${sel}`, body); setMsg('') } catch (e) { setMsg(e.message) } load() }
   const free = seats.filter(s => s.available && s.user_id == null).length, avail = seats.filter(s => s.available).length
@@ -152,6 +152,14 @@ export function SeatsTab() {
               {seat.user_id != null && <button onClick={() => change({ user_id: null })}>Remove person</button>}
             </div>)}
           {seat.user_id != null && seat.available && <p className="note">To put someone else here, remove this person first.</p>}
+          <h4>Personal dashboard</h4>
+          <div className="field">Camera channel that watches this seat
+            <select value={seat.cam ?? ''} onChange={e => change({ cam: e.target.value ? Number(e.target.value) : null })}>
+              <option value="">None (nothing is recorded)</option>{Array.from({ length: cams }, (_, i) => <option key={i + 1} value={i + 1}>Channel {i + 1}</option>)}
+            </select></div>
+          <div className="field">Workstation tag address (Bluetooth)
+            <input key={`${seat.id}-${seat.tag_mac}`} defaultValue={seat.tag_mac ?? ''} placeholder="C4:7F:51:02:04:08" onBlur={e => e.target.value.trim().toUpperCase() !== (seat.tag_mac ?? '') && change({ tag_mac: e.target.value })} onKeyDown={e => e.key === 'Enter' && e.target.blur()} /></div>
+          <p className="note">The person in this seat sees the posture of this camera on their own dashboard. Each channel can belong to one seat only.</p>
           <Msg text={msg} />
           <p className="note">Click a seat on the plan to select it. Only accounts with the User role can be seated, and each person has one seat; seating them somewhere else moves them.</p>
         </div>)}

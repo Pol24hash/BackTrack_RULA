@@ -167,3 +167,6 @@ main.wall { height: 100vh; display: flex; flex-direction: column; padding: 4px 8
 .detail { position: absolute; top: 44px; bottom: 44px; right: 14px; width: min(48%, 380px); overflow: auto; background: #fff; color: var(--fg); border-radius: 12px; cursor: default; box-shadow: var(--shadow); }
 .detail section { border: 0; border-radius: 0; padding: 12px 14px; font-size: 12px; }
 .hud.good { color: #14532d; } .hud.watch { color: #713f12; } .hud.soon { color: #7c2d12; } .hud.now { color: #7f1d1d; }
+
+/* seat settings in the admin dashboard */
+.seatside h4 { margin: 18px 0 6px; } .field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); margin-bottom: 10px; } .field input, .field select { width: 100%; color: var(--fg); }

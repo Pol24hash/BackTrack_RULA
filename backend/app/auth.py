@@ -35,7 +35,14 @@ def init_db():
         CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             weekday INTEGER NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS seats(id INTEGER PRIMARY KEY, code TEXT NOT NULL, available INTEGER NOT NULL,
-            user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL);""")
+            user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL, cam INTEGER, tag_mac TEXT);
+        CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
+        CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(seats)")}
+        for col, kind in (("cam", "INTEGER"), ("tag_mac", "TEXT")):   # databases made before the personal dashboard existed
+            if col not in have:
+                c.execute(f"ALTER TABLE seats ADD COLUMN {col} {kind}")
         if not c.execute("SELECT 1 FROM seats").fetchone():
             c.executemany("INSERT INTO seats(id, code, available) VALUES(?,?,?)",
                           [(n, f"{'ABCDE'[(n - 1) // 4]}{(n - 1) % 4 + 1}", int(n not in OFF_AT_START)) for n in range(1, 18)])
@@ -112,7 +119,7 @@ def setup(b: Setup, response: Response):
         uid = c.execute("INSERT INTO users(username, full_name, role, pw) VALUES(?,?,?,?)",
                         (b.username, b.full_name.strip()[:80], "admin", hash_pw(b.password))).lastrowid
     start_session(response, uid)
-    return {"ok": True}
+    return {"ok": True, "role": "admin"}
 
 @router.post("/login")
 def login(b: Login, response: Response):
@@ -128,10 +135,15 @@ def login(b: Login, response: Response):
         FAILS[key] = (0, time.time() + 30) if fails >= 5 else (fails, 0)
         raise HTTPException(401, "Wrong username or password")
     FAILS.pop(key, None)
-    if u["role"] != "admin":
-        raise HTTPException(403, "This account cannot open the dashboard (administrators only)")
+    if u["role"] == "user":   # a person can log in once they have a station: that opens their own dashboard
+        with db() as c:
+            seated = c.execute("SELECT 1 FROM seats WHERE user_id=?", (u["id"],)).fetchone()
+        if not seated:
+            raise HTTPException(403, "This account has no station yet. Ask an administrator to assign one.")
+    elif u["role"] != "admin":
+        raise HTTPException(403, "This account cannot open a dashboard (administrators and seated users only)")
     start_session(response, u["id"])
-    return {"ok": True}
+    return {"ok": True, "role": u["role"]}
 
 @router.post("/logout")
 def logout(request: Request, response: Response):

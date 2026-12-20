@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import Tile from './Tile.jsx'
 import { ContextMenu, MainMenu } from './Dahua.jsx'
 import LoginModal from './LoginModal.jsx'
+import Dashboard from './Dashboard.jsx'
 import { get, post } from './api.js'
 
 // Home page = view only: the live posture monitoring of every camera, like a CCTV wall.
@@ -14,11 +15,12 @@ export default function App() {
   const choose = f => { setFit(f); try { localStorage.setItem('picFit', f) } catch {} }
   const [screen, setScreen] = useState(null)      // null = live monitoring, 'menu' = admin dashboard, or a section key
   const [login, setLogin] = useState(false)       // the username/password popup
+  const [me, setMe] = useState(false)             // a seated person's own dashboard; the live wall keeps running under it so the readings keep being recorded
   const [ctx, setCtx] = useState(null)            // {x, y} of the open right-click menu
 
   // Like the Dahua recorder: right-click on the live wall opens the menu, anywhere else it goes back one level
   const onContext = e => {
-    if (e.target.closest('input, textarea, select')) return
+    if (me || e.target.closest('input, textarea, select')) return
     e.preventDefault()
     if (login) setLogin(false)
     else if (screen) setScreen(screen === 'menu' ? null : 'menu')
@@ -29,11 +31,11 @@ export default function App() {
     const shut = () => setCtx(null)
     addEventListener('keydown', esc); addEventListener('resize', shut)
     return () => { removeEventListener('keydown', esc); removeEventListener('resize', shut) }
-  }, [ctx, screen, login])
+  }, [ctx, screen, login, me])
 
-  const openMenu = () => get('/api/auth/status').then(s => s.user?.role === 'admin' ? setScreen('menu') : setLogin(true)).catch(() => setLogin(true))
-  const logout = () => post('/api/auth/logout').finally(() => setScreen(null))
-  useEffect(() => { const lost = () => { setScreen(null); setLogin(true) }; addEventListener('auth-lost', lost); return () => removeEventListener('auth-lost', lost) }, [])
+  const openMenu = () => get('/api/auth/status').then(s => s.user?.role === 'admin' ? setScreen('menu') : s.user?.role === 'user' ? setMe(true) : setLogin(true)).catch(() => setLogin(true))
+  const logout = () => post('/api/auth/logout').finally(() => { setScreen(null); setMe(false) })
+  useEffect(() => { const lost = () => { setScreen(null); setMe(false); setLogin(true) }; addEventListener('auth-lost', lost); return () => removeEventListener('auth-lost', lost) }, [])
 
   useEffect(() => {
     let stop = false, timer
@@ -51,7 +53,7 @@ export default function App() {
   const singles = all.map(n => [n])
   const pairs = all.flatMap((a, i) => all.slice(i + 1).map(b => [a, b])).filter(p => p.length < max)
   const items = [
-    { label: 'Admin Dashboard', run: openMenu }, '-',
+    { label: 'Log in / My dashboard', run: openMenu }, '-',
     ...(max > 1 ? [pick(all), '-', ...singles.map(pick)] : []),
     ...(pairs.length ? ['-', ...pairs.map(pick)] : []), ...(max > 1 ? ['-'] : []),
     { label: 'Picture: stretch to fill', on: fit === 'fill', run: () => choose('fill') },
@@ -62,12 +64,13 @@ export default function App() {
 
   return (
     <main className="wall" onContextMenu={onContext} onClick={() => ctx && setCtx(null)}>
-      <div className="topbar"><h1>BackTrack Posture Monitoring</h1><button onClick={openMenu}>Admin</button></div>
+      <div className="topbar"><h1>BackTrack Posture Monitoring</h1><button onClick={openMenu}>Log in</button></div>
       {/* the live wall stops while the dashboard is open, so the cameras are not analysed twice */}
       {!screen && <div className={`wallgrid n${shown.length} pic-${fit}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
       {ctx && createPortal(<ContextMenu at={ctx} items={items} close={() => setCtx(null)} />, document.body)}
       {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} logout={logout} />, document.body)}
-      {login && createPortal(<LoginModal onDone={() => { setLogin(false); setScreen('menu') }} onClose={() => setLogin(false)} />, document.body)}
+      {login && createPortal(<LoginModal onDone={role => { setLogin(false); role === 'admin' ? setScreen('menu') : setMe(true) }} onClose={() => setLogin(false)} />, document.body)}
+      {me && createPortal(<Dashboard logout={logout} />, document.body)}
     </main>
   )
 }

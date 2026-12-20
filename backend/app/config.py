@@ -8,6 +8,7 @@ YOLO_WEIGHTS = os.path.join(MODELS_DIR, "yolo11n-pose.pt")  # or your own .pt
 HAND_MODEL = os.path.join(MODELS_DIR, "hand_landmarker.task")
 MLP_MODEL = os.path.join(MODELS_DIR, "posture_mlp.joblib")
 DATASET = os.path.join(DATA_DIR, "dataset.csv")
+SNAPSHOT_DIR = os.path.join(DATA_DIR, "snapshots")   # pictures of bad posture, shown only to the person sitting there
 
 # CCTV stream addresses: channel 1, 2, 3, 4. Leave CAMERA_URL empty to use the browser webcam.
 CAMERA_URLS = [u.strip() for u in (os.getenv("CAMERA_URL", ""), os.getenv("CAMERA_URL_2", ""),
@@ -21,6 +22,12 @@ KP_CONF = 0.4          # minimum keypoint confidence
 NEUTRAL_TOL = 5        # degrees treated as 0 for wrist and trunk
 SIDE_BEND_TOL = 10     # degrees of tilt that adds +1
 STATIC_MINUTES = 10    # same posture this long adds +1 muscle use
+
+# Personal dashboard history (see history.py)
+POSTURE_DEBOUNCE = 3   # seconds a new posture must last before it counts as a change
+POSTURE_GAP = 15       # seconds without a reading that end the current posture period
+LIVE_SECONDS = 10      # a reading newer than this is shown as "right now"
+SNAPSHOT_AFTER = 10    # a bad posture that lasts this many seconds gets one saved picture
 
 # Things one camera cannot judge reliably: set them by hand
 MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0, abducted=0,

@@ -1,7 +1,7 @@
 """Models (shared) and Session (one per browser connection)."""
 import collections, csv, os, threading, time, urllib.request
 import cv2, joblib, numpy as np
-from app import config, features as F
+from app import config, features as F, history
 
 CLASSES = ["upright", "leanback", "leaning_sideways", "slouching"]
 HAND_URL = ("https://storage.googleapis.com/mediapipe-models/hand_landmarker/"
@@ -235,6 +235,8 @@ class Session:
                 self.static = (self.arm_hold.update(result["arms"][result["worst"]]["a"]),
                                self.body_hold.update(result["b"]))
 
+        if self.viewer:   # view-only pages feed the personal dashboards; admin pages (calibrating, recording) never do
+            history.record(self.cam, label, frame)
         return dict(size=[frame.shape[1], frame.shape[0]], points=points,
                     hands={k: v.round(1).tolist() for k, v in hands.items()},
                     posture=label, confidence=confidence, rula=result,

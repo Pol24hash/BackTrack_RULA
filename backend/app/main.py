@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSoc
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from fastapi.concurrency import run_in_threadpool
-from app import admin, auth, config, dvr, fuse
+from app import admin, auth, config, dvr, fuse, station
 from app.camera import Camera
 from app.engine import Models, Session
 from app.trainer import train
@@ -25,6 +25,7 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(station.router)
 
 @app.get("/api/health")
 def health():
