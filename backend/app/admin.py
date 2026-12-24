@@ -1,13 +1,20 @@
 """Admin dashboard API: user accounts, monitoring schedules and the seat plan."""
-import re
+import datetime, re, time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from app import config, history
+from app import config, history, monitor
 from app.auth import ROLES, check_new_password, check_username, db, hash_pw, require_admin
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])   # every route here needs an admin login
 TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 MAC = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
+
+class Plan(BaseModel):
+    days: list[str]              # the dates to monitor, YYYY-MM-DD
+    start: str                   # HH:MM
+    end: str
+    break_start: str | None = None   # optional break inside the time: monitoring pauses, then comes back
+    break_end: str | None = None
 
 class NewUser(BaseModel):
     username: str
@@ -15,6 +22,8 @@ class NewUser(BaseModel):
     full_name: str = ""
     email: str = ""
     role: str
+    seat_id: int | None = None   # the station, chosen on the floor plan (User role only)
+    schedule: Plan | None = None # the monitoring dates and times (User role only)
 
 class UserChange(BaseModel):
     full_name: str | None = None
@@ -25,15 +34,51 @@ class UserChange(BaseModel):
 
 class NewSlot(BaseModel):
     user_id: int
-    weekday: int       # 0 = Monday ... 6 = Sunday
+    weekday: int | None = None   # 0 = Monday ... 6 = Sunday: repeats every week (old style)
+    days: list[str] | None = None   # or a list of dates YYYY-MM-DD (use one of the two)
     start: str         # HH:MM
     end: str
+    break_start: str | None = None
+    break_end: str | None = None
 
 class SeatChange(BaseModel):
     available: bool | None = None
     user_id: int | None = None   # send null to empty the seat; leave out to keep it
     cam: int | None = None       # the camera channel that watches this seat; null = none
     tag_mac: str | None = None   # Bluetooth address of the workstation tag, like C4:7F:51:02:04:08; null or empty = none
+
+def check_times(start, end, bs, be):
+    if not TIME.match(start or "") or not TIME.match(end or ""):
+        raise HTTPException(400, "Choose times like 08:30")
+    if end <= start:
+        raise HTTPException(400, "The end time must be after the start time")
+    if bs or be:
+        if not (bs and be and TIME.match(bs) and TIME.match(be)):
+            raise HTTPException(400, "Choose both the start and the end of the break")
+        if not start <= bs < be <= end:
+            raise HTTPException(400, "The break must be inside the monitoring time, and end after it starts")
+    return (bs or None), (be or None)
+
+def check_days(days):
+    out = []
+    for d in sorted(set(days)):
+        try:
+            datetime.date.fromisoformat(d)
+        except ValueError:
+            raise HTTPException(400, f"{d} is not a date")
+        if d < monitor.today():
+            raise HTTPException(400, f"{d} is in the past")
+        out.append(d)
+    if len(out) > 400:
+        raise HTTPException(400, "That is too many dates at once (400 at most)")
+    return out
+
+def add_plan(c, uid, days, start, end, bs, be):
+    for d in days:
+        if c.execute("SELECT 1 FROM schedules WHERE user_id=? AND day=? AND start_time<? AND end_time>?", (uid, d, end, start)).fetchone():
+            raise HTTPException(409, f"{d} overlaps another schedule of this person")
+    c.executemany("INSERT INTO schedules(user_id, weekday, day, start_time, end_time, break_start, break_end) VALUES(?,?,?,?,?,?,?)",
+                  [(uid, datetime.date.fromisoformat(d).weekday(), d, start, end, bs, be) for d in days])
 
 def clean_email(e):
     e = (e or "").strip()[:120]
@@ -52,16 +97,33 @@ def users():
 
 @router.post("/users")
 def add_user(b: NewUser):
+    """Creates the account and, for a User, also puts them on the chosen seat and adds their monitoring dates, all or nothing."""
     check_username(b.username); check_new_password(b.password)
     email = clean_email(b.email)
     if b.role not in ROLES:
         raise HTTPException(400, "Role must be admin, user or pt")
+    if b.role != "user" and (b.seat_id is not None or b.schedule is not None):
+        raise HTTPException(400, "Only the User role has a seat and a schedule")
+    plan = None
+    if b.schedule and b.schedule.days:
+        bs, be = check_times(b.schedule.start, b.schedule.end, b.schedule.break_start, b.schedule.break_end)
+        plan = (check_days(b.schedule.days), b.schedule.start, b.schedule.end, bs, be)
     with db() as c:
         if c.execute("SELECT 1 FROM users WHERE username=?", (b.username,)).fetchone():
             raise HTTPException(409, "That username is already taken")
-        c.execute("INSERT INTO users(username, full_name, email, role, pw) VALUES(?,?,?,?,?)",
-                  (b.username, b.full_name.strip()[:80], email, b.role, hash_pw(b.password)))
-    return {"ok": True}
+        if b.seat_id is not None:
+            s = c.execute("SELECT available, user_id FROM seats WHERE id=?", (b.seat_id,)).fetchone()
+            if not s:
+                raise HTTPException(400, "There is no such seat")
+            if not s["available"] or s["user_id"] is not None:
+                raise HTTPException(409, "That seat is not free")
+        uid = c.execute("INSERT INTO users(username, full_name, email, role, pw) VALUES(?,?,?,?,?)",
+                        (b.username, b.full_name.strip()[:80], email, b.role, hash_pw(b.password))).lastrowid
+        if b.seat_id is not None:
+            c.execute("UPDATE seats SET user_id=? WHERE id=?", (uid, b.seat_id))
+        if plan:
+            add_plan(c, uid, *plan)
+    return {"ok": True, "id": uid}
 
 @router.put("/users/{uid}")
 def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
@@ -105,24 +167,29 @@ def delete_user(uid: int, me=Depends(require_admin)):
 @router.get("/schedules")
 def schedules():
     with db() as c:
-        return [dict(r) for r in c.execute("""SELECT sc.id, sc.user_id, u.username, u.full_name, sc.weekday, sc.start_time AS start,
-            sc.end_time AS end, s.code AS seat_code FROM schedules sc JOIN users u ON u.id = sc.user_id
-            LEFT JOIN seats s ON s.user_id = u.id ORDER BY sc.weekday, sc.start_time, u.username""")]
+        return [dict(r) for r in c.execute("""SELECT sc.id, sc.user_id, u.username, u.full_name, sc.weekday, sc.day, sc.start_time AS start,
+            sc.end_time AS end, sc.break_start, sc.break_end, s.code AS seat_code FROM schedules sc JOIN users u ON u.id = sc.user_id
+            LEFT JOIN seats s ON s.user_id = u.id ORDER BY COALESCE(sc.day, '9999'), sc.weekday, sc.start_time, u.username""")]
 
 @router.post("/schedules")
 def add_slot(b: NewSlot):
-    if not 0 <= b.weekday <= 6 or not TIME.match(b.start) or not TIME.match(b.end):
-        raise HTTPException(400, "Choose a day and times like 08:30")
-    if b.end <= b.start:
-        raise HTTPException(400, "The end time must be after the start time")
+    if (b.weekday is None) == (not b.days):
+        raise HTTPException(400, "Choose dates on the calendar")
+    bs, be = check_times(b.start, b.end, b.break_start, b.break_end)
     with db() as c:
         u = c.execute("SELECT role, active FROM users WHERE id=?", (b.user_id,)).fetchone()
         if not u or u["role"] != "user" or not u["active"]:
             raise HTTPException(400, "Schedules are for active accounts with the User role")
-        if c.execute("SELECT 1 FROM schedules WHERE user_id=? AND weekday=? AND start_time<? AND end_time>?",
-                     (b.user_id, b.weekday, b.end, b.start)).fetchone():
-            raise HTTPException(409, "This overlaps another schedule of the same person")
-        c.execute("INSERT INTO schedules(user_id, weekday, start_time, end_time) VALUES(?,?,?,?)", (b.user_id, b.weekday, b.start, b.end))
+        if b.days:
+            add_plan(c, b.user_id, check_days(b.days), b.start, b.end, bs, be)
+        else:
+            if not 0 <= b.weekday <= 6:
+                raise HTTPException(400, "Choose a day")
+            if c.execute("SELECT 1 FROM schedules WHERE user_id=? AND day IS NULL AND weekday=? AND start_time<? AND end_time>?",
+                         (b.user_id, b.weekday, b.end, b.start)).fetchone():
+                raise HTTPException(409, "This overlaps another schedule of the same person")
+            c.execute("INSERT INTO schedules(user_id, weekday, start_time, end_time, break_start, break_end) VALUES(?,?,?,?,?,?)",
+                      (b.user_id, b.weekday, b.start, b.end, bs, be))
     return {"ok": True}
 
 @router.delete("/schedules/{sid}")
@@ -171,3 +238,21 @@ def change_seat(sid: int, b: SeatChange):
                 raise HTTPException(400, "The tag address must look like C4:7F:51:02:04:08")
         c.execute("UPDATE seats SET available=?, user_id=?, cam=?, tag_mac=? WHERE id=?", (available, user_id, cam, tag, sid))
     return {"ok": True}
+
+@router.get("/seats/{sid}/preview")
+def seat_preview(sid: int):
+    """Who sits here right now and what the monitoring is doing: the floor plan shows this next to the camera picture."""
+    with db() as c:
+        s = c.execute("SELECT id, code, cam, user_id FROM seats WHERE id=?", (sid,)).fetchone()
+        if not s:
+            raise HTTPException(404, "No such seat")
+        if s["user_id"] is None:
+            return dict(seat=s["id"], cam=s["cam"], person=None)
+        u = c.execute("SELECT id, username, full_name, email FROM users WHERE id=?", (s["user_id"],)).fetchone()
+        last = c.execute("SELECT posture, started, ended FROM posture_log WHERE user_id=? ORDER BY ended DESC LIMIT 1", (u["id"],)).fetchone()
+        mon = monitor.state(c, u["id"])
+        today = [dict(r) for r in c.execute("""SELECT start_time AS start, end_time AS end, break_start, break_end FROM schedules
+            WHERE user_id=? AND (day=? OR (day IS NULL AND weekday=?)) ORDER BY start_time""", (u["id"], monitor.today(), monitor.local().weekday()))]
+    live = bool(last) and time.time() - last["ended"] <= config.LIVE_SECONDS
+    return dict(seat=s["id"], cam=s["cam"], person=dict(id=u["id"], name=u["full_name"] or u["username"], username=u["username"], email=u["email"]),
+                monitoring=mon, today=today, posture=last["posture"] if live and not monitor.paused(mon) else None)

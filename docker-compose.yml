@@ -2,6 +2,7 @@ services:
   backend:
     build: ./backend
     environment:
+      TZ: ${TZ:-Asia/Manila}   # schedule times are read in this time zone
       CAMERA_URL: ${CAMERA_URL:-}
       CAMERA_URL_2: ${CAMERA_URL_2:-}
       CAMERA_URL_3: ${CAMERA_URL_3:-}

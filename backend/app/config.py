@@ -35,3 +35,4 @@ MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0, abducted=0,
               arm_repeated=0, body_repeated=0, back_supported=0)
 # Trunk score used when the hips are hidden (shown as ASSUMED on screen)
 ASSUMED_TRUNK = 1
+TIMEZONE = os.environ.get("TZ") or "Asia/Manila"   # the clock that schedules and breaks are read in (TZ in docker-compose.yml)

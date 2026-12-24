@@ -193,3 +193,42 @@ table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width:
 .icob { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; border-color: transparent; background: none; } .icob.del { color: #e11d48; } .icob:hover:not(:disabled) { background: var(--soft); }
 .users .empty { padding: 14px; margin: 0; }
 .modal .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .modal select { width: 100%; padding: 9px 12px; }
+
+/* Add user steps, calendar, seat preview */
+.modal.wide{width:min(760px,94vw);max-height:92vh;overflow:auto}
+.steps{display:flex;gap:18px;list-style:none;margin:0 0 14px;padding:0;font-size:13px;color:var(--muted)}
+.steps li{display:flex;align-items:center;gap:6px}
+.steps li span{width:22px;height:22px;border-radius:50%;border:1px solid var(--line2);display:grid;place-items:center;font-size:12px}
+.steps li.cur{color:var(--fg);font-weight:600}
+.steps li.cur span,.steps li.done span{background:var(--ink);color:#fff;border-color:var(--ink)}
+.modal .row .grow{flex:1}
+.pickplan{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.pickplan .plan{width:240px;max-height:55vh;flex:none}
+.pickside{flex:1;min-width:180px}
+.chosen{font-size:15px}
+.linkb{background:none;border:0;padding:0;color:var(--muted);text-decoration:underline;cursor:pointer}
+.sched{display:flex;gap:20px;flex-wrap:wrap;align-items:flex-start}
+.cal{width:280px;flex:none}
+.calhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.calhead button{width:30px;height:30px;padding:0}
+.calgrid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.calgrid .wd{font-size:11px;color:var(--muted);text-align:center;padding:2px 0}
+.calgrid button{height:34px;padding:0;border:1px solid transparent;background:#fff;border-radius:8px}
+.calgrid button:disabled{color:#c4c4c8;background:transparent;cursor:not-allowed}
+.calgrid button.today{border-color:var(--ink)}
+.calgrid button.on{background:var(--ink);color:#fff}
+.calfoot{display:flex;gap:10px;margin-top:8px}
+.calfoot button{font-size:12px;padding:4px 8px}
+.schedside{flex:1;min-width:220px;display:flex;flex-direction:column;gap:10px}
+.schedform{display:flex;flex-direction:column;gap:12px;margin-bottom:14px}
+.preview{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
+.preview .cam{margin-top:8px;background:#0a0a0a;border-radius:8px;overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center}
+.preview .cam img{width:100%;height:100%;object-fit:contain}
+.preview .paused{color:#e5e7eb;font-size:13px;padding:12px;text-align:center}
+.mon{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line2);background:var(--soft)}
+.mon.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.mon.break{border-style:dashed}
+.mon.off{color:var(--muted)}
+.sched .check,.modal .check{display:flex;flex-direction:row;align-items:center;gap:8px}
+.sched .check input{width:auto}
+.pickplan .plan{width:300px}

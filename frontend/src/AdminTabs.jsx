@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { del, get, post, put } from './api.js'
 import Dashboard from './Dashboard.jsx'
+import AddUser from './AddUser.jsx'
+import { FloorPlan } from './FloorPlan.jsx'
+import { SchedulePicker, emptyPlan, planBody, planError, dayLabel } from './SchedulePicker.jsx'
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const ROLE = { admin: 'Admin', user: 'User', pt: 'PT' }
@@ -23,35 +26,33 @@ const Ico = ({ n, size = 16 }) => <svg viewBox="0 0 24 24" width={size} height={
 const STATUS = u => (u.active ? 'Active' : 'Disabled')
 const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
 
-// Add a person or change one. `user` is null for a new account.
+// Change an existing account. New accounts go through the AddUser steps.
 function UserForm({ user, onClose, onSaved }) {
-  const [f, setF] = useState({ username: user?.username ?? '', full_name: user?.full_name ?? '', email: user?.email ?? '', role: user?.role ?? 'user', active: user ? user.active : true, password: '' })
+  const [f, setF] = useState({ full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const save = async e => {
     e.preventDefault(); setErr(''); setBusy(true)
     try {
-      if (user) await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
-      else await post('/api/admin/users', { username: f.username.trim(), full_name: f.full_name, email: f.email, role: f.role, password: f.password })
-      onSaved(user ? 'Account updated' : 'Account created')
+      await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
+      onSaved('Account updated')
     } catch (x) { setErr(x.message); setBusy(false) }
   }
   return (
     <div className="modalback" onClick={onClose} onContextMenu={e => e.stopPropagation()}>
       <form className="modal" onClick={e => e.stopPropagation()} onSubmit={save} autoComplete="off">
-        <h2>{user ? 'Edit account' : 'Add user'}</h2>
-        <label>Username<input value={f.username} onChange={set('username')} disabled={!!user} autoFocus={!user} /></label>
-        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus={!!user} /></label>
+        <h2>Edit account</h2>
+        <label>Username<input value={user.username} disabled /></label>
+        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus /></label>
         <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
         <div className="two">
           <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-          {user && <label>Status<select value={f.active ? '1' : '0'} onChange={e => setF({ ...f, active: e.target.value === '1' })}><option value="1">Active</option><option value="0">Disabled</option></select></label>}
+          <label>Status<select value={f.active ? '1' : '0'} onChange={e => setF({ ...f, active: e.target.value === '1' })}><option value="1">Active</option><option value="0">Disabled</option></select></label>
         </div>
-        <label>{user ? 'New password (leave empty to keep the old one)' : 'Password (8 characters or more)'}
+        <label>New password (leave empty to keep the old one)
           <input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
         {err && <p className="err">{err}</p>}
-        <div className="row"><button type="submit" disabled={busy || !f.username || (!user && !f.password)}>{user ? 'Save' : 'Create account'}</button>
-          <button type="button" onClick={onClose}>Cancel</button></div>
+        <div className="row"><button type="submit" disabled={busy}>Save</button><button type="button" onClick={onClose}>Cancel</button></div>
       </form>
     </div>
   )
@@ -118,87 +119,87 @@ export function UsersTab() {
         {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
       </div>
       <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account.</p>
-      {form !== undefined && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {form === null && <AddUser users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {form && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
     </div>
   )
 }
 
+const hm = d => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+
 export function ScheduleTab() {
-  const [users, setUsers] = useState([]), [slots, setSlots] = useState([]), [msg, setMsg] = useState('')
-  const [f, setF] = useState({ user_id: '', weekday: 0, start: '08:00', end: '12:00' }), [now, setNow] = useState(new Date())
+  const [users, setUsers] = useState([]), [slots, setSlots] = useState([]), [msg, setMsg] = useState(''), [uid, setUid] = useState('')
+  const [plan, setPlan] = useState(emptyPlan()), [now, setNow] = useState(new Date())
   const load = () => {
     get('/api/admin/users').then(u => setUsers(u.filter(x => x.role === 'user' && x.active))).catch(e => setMsg(e.message))
     get('/api/admin/schedules').then(setSlots).catch(e => setMsg(e.message))
   }
   useEffect(() => { load(); const t = setInterval(() => setNow(new Date()), 30000); return () => clearInterval(t) }, [])
-  const day = (now.getDay() + 6) % 7, hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
-  const live = s => s.weekday === day && s.start <= hhmm && hhmm < s.end
+  const day = (now.getDay() + 6) % 7, t = hm(now), today = ymd(now)
+  const inSlot = s => (s.day ? s.day === today : s.weekday === day) && s.start <= t && t < s.end
+  const onBreak = s => !!s.break_start && s.break_start <= t && t < s.break_end
+  const live = slots.filter(s => inSlot(s) && !onBreak(s)), brk = slots.filter(s => inSlot(s) && onBreak(s))
+  const name = s => `${s.full_name || s.username}${s.seat_code ? ` (seat ${s.seat_code})` : ''}`
   const add = async e => {
     e.preventDefault()
-    try { await post('/api/admin/schedules', { ...f, user_id: Number(f.user_id) }); setMsg('Schedule added') } catch (x) { setMsg(x.message) }
+    try { await post('/api/admin/schedules', { user_id: Number(uid), ...planBody(plan) }); setMsg('Schedule added'); setPlan(emptyPlan()) } catch (x) { setMsg(x.message) }
     load()
   }
-  const current = slots.filter(live)
+  const sorted = [...slots].sort((a, b) => (a.day || '9').localeCompare(b.day || '9') || a.weekday - b.weekday || a.start.localeCompare(b.start))
   return (
     <div>
-      <p className="banner">{current.length ? <>Scheduled now: <strong>{current.map(s => `${s.full_name || s.username}${s.seat_code ? ` (seat ${s.seat_code})` : ''}`).join(', ')}</strong></> : 'Nobody is scheduled right now.'}</p>
-      <form className="row wrap" onSubmit={add}>
-        <select value={f.user_id} onChange={e => setF({ ...f, user_id: e.target.value })}><option value="">Choose a user…</option>{users.map(u => <option key={u.id} value={u.id}>{who(u)}</option>)}</select>
-        <select value={f.weekday} onChange={e => setF({ ...f, weekday: Number(e.target.value) })}>{DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select>
-        <input type="time" value={f.start} onChange={e => setF({ ...f, start: e.target.value })} />
-        <span>to</span>
-        <input type="time" value={f.end} onChange={e => setF({ ...f, end: e.target.value })} />
-        <button type="submit" disabled={!f.user_id}>Add schedule</button>
+      <p className="banner">{live.length ? <>Monitored now: <strong>{live.map(name).join(', ')}</strong></> : 'Nobody is being monitored by schedule right now.'}
+        {brk.length > 0 && <> On break: <strong>{brk.map(name).join(', ')}</strong></>}</p>
+      <form className="schedform" onSubmit={add}>
+        <label>Person<select value={uid} onChange={e => setUid(e.target.value)}><option value="">Choose a user…</option>{users.map(u => <option key={u.id} value={u.id}>{who(u)}</option>)}</select></label>
+        <SchedulePicker plan={plan} onChange={setPlan} />
+        <div className="row"><button type="submit" disabled={!uid || !plan.days.length || !!planError(plan)}>Add schedule</button></div>
       </form>
       <Msg text={msg} />
-      <table className="adm"><thead><tr><th>Day</th><th>Time</th><th>Person</th><th>Seat</th><th></th></tr></thead><tbody>
-        {slots.map(s => (
-          <tr key={s.id} className={live(s) ? 'now-row' : ''}>
-            <td>{DAYS[s.weekday]}</td><td>{s.start} – {s.end}</td><td>{who(s)}</td><td>{s.seat_code || <em>no seat yet</em>}</td>
+      <table className="adm"><thead><tr><th>Date</th><th>Time</th><th>Break</th><th>Person</th><th>Seat</th><th></th></tr></thead><tbody>
+        {sorted.map(s => (
+          <tr key={s.id} className={inSlot(s) ? 'now-row' : ''}>
+            <td>{s.day ? dayLabel(s.day) : `Every ${DAYS[s.weekday]}`}</td><td>{s.start} – {s.end}</td>
+            <td>{s.break_start ? `${s.break_start} – ${s.break_end}` : '—'}</td><td>{who(s)}</td><td>{s.seat_code || <em>no seat yet</em>}</td>
             <td className="acts"><button onClick={() => del(`/api/admin/schedules/${s.id}`).then(load).catch(e => setMsg(e.message))}>Delete</button></td>
           </tr>))}
-        {!slots.length && <tr><td colSpan="5"><em>No schedules yet.</em></td></tr>}
+        {!slots.length && <tr><td colSpan="6"><em>No schedules yet.</em></td></tr>}
       </tbody></table>
-      <p className="note">Times follow this computer's clock. The schedule is a record of when each person is monitored; it does not start the cameras by itself.</p>
+      <p className="note">A person with no schedule is monitored whenever the camera sees them. Once they have one, they are only monitored inside it, and monitoring pauses during a break and starts again when the break ends. Times follow the server clock (TZ setting).</p>
     </div>
   )
 }
 
-// Seat positions follow the floor plan: rows A to D hold four seats, row E holds one (seats 1 to 17).
-const ROW_Y = [62, 191, 320, 450, 563], COL_X = [38, 113, 188, 263]
-const pos = n => ({ x: COL_X[(n - 1) % 4], y: ROW_Y[Math.floor((n - 1) / 4)] })
+const MON = m => !m || m.state === 'free' ? ['Always monitored', 'free'] : m.state === 'on' ? [`Monitored until ${m.until}`, 'on'] : m.state === 'break' ? [`On break until ${m.until}`, 'break'] : ['Off schedule', 'off']
 
-function FloorPlan({ seats, selected, onPick }) {
-  const line = '#d4d4d8'
+// Who sits at a station right now and what the camera sees. Refreshes by itself.
+function SeatPreview({ seat }) {
+  const [p, setP] = useState(null), [err, setErr] = useState('')
+  useEffect(() => {
+    let dead = false; setP(null); setErr('')
+    const go = () => get(`/api/admin/seats/${seat.id}/preview`).then(d => !dead && (setP(d), setErr(''))).catch(e => !dead && setErr(e.message))
+    go(); const t = setInterval(go, 3000); return () => { dead = true; clearInterval(t) }
+  }, [seat.id, seat.user_id])
+  if (!seat.available) return null
+  const person = p?.person, [label, kind] = MON(p?.monitoring)
+  const live = p && p.cam && person && !['break', 'off'].includes(p.monitoring?.state)
   return (
-    <svg viewBox="0 0 412 612" className="plan" role="group" aria-label="Floor plan">
-      <rect x="4" y="4" width="404" height="604" fill="none" stroke={line} strokeWidth="2" />
-      {[[377, 89, 27, 144], [377, 239, 27, 141], [377, 408, 27, 107]].map((r, i) => <rect key={i} x={r[0]} y={r[1]} width={r[2]} height={r[3]} fill="none" stroke={line} />)}
-      {ROW_Y.map((y, i) => <line key={y} x1="4" x2={i === 4 ? 80 : 306} y1={y - 60} y2={y - 60} stroke={line} strokeWidth="2" />)}
-      {seats.map(s => {
-        const { x, y } = pos(s.id), sel = selected === s.id, taken = s.user_id != null
-        const tip = `Seat ${s.id} (${s.code}) – ${!s.available ? 'not available' : taken ? (s.full_name || s.username) : 'free'}`
-        return (
-          <g key={s.id} className="seat" tabIndex="0" role="button" aria-label={tip} onClick={() => onPick(s.id)} onKeyDown={e => (e.key === 'Enter' || e.key === ' ') && onPick(s.id)}>
-            <title>{tip}</title>
-            {!s.available ? (
-              <>
-                <rect x={x - 31} y={y - 54} width="62" height="72" rx="6" fill="#f3f4f6" stroke={sel ? '#0a0a0a' : '#9ca3af'} strokeWidth={sel ? 2 : 1} strokeDasharray="3 2" />
-                <text x={x} y={y - 16} textAnchor="middle" fontSize="9" fill="#9ca3af">{s.code}</text>
-              </>
-            ) : (
-              <>
-                <rect x={x - 31} y={y - 51} width="62" height="28" rx="3" fill="#fafafa" stroke={line} />
-                <rect x={x - 14} y={y - 39} width="28" height="4" rx="2" fill={taken || sel ? '#111' : line} />
-                <rect x={x - 25} y={y - 18} width="50" height="37" rx="12" fill={sel ? '#0a0a0a' : taken ? '#d4d4d8' : '#fff'} stroke={line} />
-                <text x={x} y={y + 2} textAnchor="middle" fontSize="15" fontWeight="700" fill={sel ? '#fff' : '#111'}>{s.id}</text>
-                <text x={x} y={y + 13} textAnchor="middle" fontSize="8" fill={sel ? '#e5e7eb' : '#9ca3af'}>{s.code}</text>
-              </>
-            )}
-          </g>)
-      })}
-    </svg>
+    <div className="preview">
+      <h4>Preview</h4>
+      {err && <p className="err">{err}</p>}
+      {p && !person && <p className="note">Nobody is seated here.</p>}
+      {person && <>
+        <p className="pname"><strong>{person.name}</strong>{person.email && <span className="muted"> · {person.email}</span>}</p>
+        <p><span className={`mon ${kind}`}>{label}</span></p>
+        {p.today.length > 0 && <p className="note">Today: {p.today.map(x => `${x.start}–${x.end}${x.break_start ? ` (break ${x.break_start}–${x.break_end})` : ''}`).join(', ')}</p>}
+        {p.posture && <p className="note">Posture now: <strong>{p.posture.label ?? p.posture}</strong></p>}
+        {p.cam
+          ? <div className="cam">{live ? <img key={`${seat.id}-${person.id}-${p.cam}`} src={`/api/live/${p.cam}`} alt={`Camera ${p.cam}`} /> : <div className="paused">{p.monitoring?.state === 'break' ? 'Camera paused during the break' : 'Camera not shown while off schedule'}</div>}</div>
+          : <p className="note">Link a camera channel below to see this person here.</p>}
+      </>}
+    </div>
   )
 }
 
@@ -233,6 +234,7 @@ export function SeatsTab() {
               {seat.user_id != null && <button onClick={() => change({ user_id: null })}>Remove person</button>}
             </div>)}
           {seat.user_id != null && seat.available && <p className="note">To put someone else here, remove this person first.</p>}
+          <SeatPreview seat={seat} />
           <h4>Personal dashboard</h4>
           <div className="field">Camera channel that watches this seat
             <select value={seat.cam ?? ''} onChange={e => change({ cam: e.target.value ? Number(e.target.value) : null })}>

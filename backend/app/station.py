@@ -4,7 +4,7 @@ Every route needs an administrator login; the person must be a User with a seat.
 import datetime, os, time
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from app import config
+from app import config, monitor
 from app.auth import db, require_admin
 from app.history import GOOD
 
@@ -39,12 +39,13 @@ def dashboard(since: int, until: int, who=Depends(seated)):
         rows = c.execute("""SELECT id, posture, started, ended, snapshot FROM posture_log
                             WHERE user_id=? AND ended>? AND started<? ORDER BY started""", (u["id"], since, until)).fetchall()
         last = c.execute("SELECT posture, started, ended FROM posture_log WHERE user_id=? ORDER BY ended DESC LIMIT 1", (u["id"],)).fetchone()
+        mon = monitor.state(c, u["id"])
     segs = [dict(id=r["id"], posture=r["posture"], start=round(max(r["started"], since)), end=round(min(r["ended"], until)),
                  snapshot=r["snapshot"] is not None) for r in rows if min(r["ended"], until) > max(r["started"], since)]
     live = bool(last) and now - last["ended"] <= config.LIVE_SECONDS
     return dict(name=u["full_name"] or u["username"], now=round(now), live=live,
                 current=dict(posture=last["posture"], since=round(last["started"])) if live else None,
-                last_seen=round(last["ended"]) if last else None,
+                last_seen=round(last["ended"]) if last else None, monitoring=mon,
                 seat=dict(id=seat["id"], code=seat["code"], tag_name=f"BackTrack Tag {seat['code']}", tag_mac=seat["tag_mac"]),
                 segments=segs, summary=summary(segs))
 
@@ -77,8 +78,9 @@ def reports(since: int, offset: int = 0, who=Depends(seated)):
 @router.get("/schedule")
 def schedule(who=Depends(seated)):
     with db() as c:
-        return [dict(r) for r in c.execute("""SELECT weekday, start_time AS start, end_time AS end FROM schedules
-                                              WHERE user_id=? ORDER BY weekday, start_time""", (who[0]["id"],))]
+        return [dict(r) for r in c.execute("""SELECT weekday, day, start_time AS start, end_time AS end, break_start, break_end FROM schedules
+                                              WHERE user_id=? AND (day IS NULL OR day>=?) ORDER BY COALESCE(day, '9999'), weekday, start_time""",
+                                           (who[0]["id"], monitor.today()))]
 
 @router.get("/snapshots")
 def snapshots(who=Depends(seated)):

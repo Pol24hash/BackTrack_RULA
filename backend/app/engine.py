@@ -241,4 +241,5 @@ class Session:
                     hands={k: v.round(1).tolist() for k, v in hands.items()},
                     posture=label, confidence=confidence, rula=result,
                     calibrating=len(self.calib) / CALIB_FRAMES if self.calib is not None else None,
-                    calibrated=self.base is not None, recording=self.record, saved=self.saved)
+                    calibrated=self.base is not None, recording=self.record, saved=self.saved,
+                    monitoring=history.monitoring(self.cam) if self.viewer else None)

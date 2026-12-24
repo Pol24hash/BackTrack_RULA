@@ -5,14 +5,14 @@ account that is seated in the seat whose camera channel is that camera, so no se
 A posture only counts as changed after it has lasted POSTURE_DEBOUNCE seconds, so flicker does not fill the log."""
 import os, threading, time
 import cv2
-from app import config
+from app import config, monitor
 from app.auth import db
 
 GOOD = "upright"
 POSTURES = ("upright", "leanback", "slouching", "leaning_sideways")   # the labels of the posture model; anything else is not a reading
 LOCK = threading.Lock()
 OPEN = {}    # camera -> the posture period that is being recorded right now
-SEATS = {}   # camera -> (checked at, seat id, user id); looked up again every few seconds
+SEATS = {}   # camera -> (checked at, seat id, user id, monitoring state); looked up again every few seconds
 
 def _who(cam, now):
     seen = SEATS.get(cam)
@@ -20,8 +20,17 @@ def _who(cam, now):
         with db() as c:
             r = c.execute("""SELECT s.id, s.user_id FROM seats s JOIN users u ON u.id = s.user_id
                              WHERE s.cam=? AND u.active=1 AND u.role='user'""", (cam,)).fetchone()
-        seen = SEATS[cam] = (now, r["id"] if r else None, r["user_id"] if r else None)
-    return seen[1], seen[2]
+            mon = monitor.state(c, r["user_id"], now) if r else None
+        seen = SEATS[cam] = (now, r["id"] if r else None, r["user_id"] if r else None, mon)
+    return seen[1], seen[2], seen[3]
+
+def monitoring(cam):
+    """The monitoring state of the person at this camera (free / on / break / off), or None when nobody is seated there."""
+    with LOCK:
+        try:
+            return _who(cam, time.time())[2]
+        except Exception:
+            return None
 
 def _start(seat, user, posture, at, now):
     with db() as c:
@@ -43,7 +52,9 @@ def _snapshot(cur, frame):
             c.execute("UPDATE posture_log SET snapshot=? WHERE id=?", (name, cur["id"]))
 
 def _record(cam, posture, frame, now):
-    seat, user = _who(cam, now)
+    seat, user, mon = _who(cam, now)
+    if user is not None and monitor.paused(mon):   # on a break or outside the scheduled times: close the current period and wait
+        user = None
     cur = OPEN.get(cam)
     if cur and (user != cur["user"] or now - cur["seen"] > config.POSTURE_GAP):   # someone else sits there, or the readings stopped
         _flush(cur, cur["seen"])

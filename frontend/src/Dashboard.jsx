@@ -11,6 +11,7 @@ const POSTURE = {
   leanback: { label: 'Leaning back', note: 'Leaning back in the chair.', color: '#f97316' },
   leaning_sideways: { label: 'Leaning sideways', note: 'Leaning to one side.', color: '#f43f5e' },
 }
+const dayName = s => { const [y, m, dd] = s.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }) }
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const ICONS = {
   home: 'M3 10.5 12 3l9 7.5M5 9.5V21h14V9.5M10 21v-6h4v6',
@@ -63,14 +64,16 @@ function Home({ d, go, open }) {
   const s = d.summary, segs = d.segments, [all, setAll] = useState(false)
   const now = d.live && POSTURE[d.current.posture]
   const shown = all ? segs : segs.slice(-8)
-  const score = pct(s.upright, s.observed)
+  const score = pct(s.upright, s.observed), m = d.monitoring
+  const paused = m && m.state === 'break' ? ['On break', `Monitoring starts again at ${m.until}.`]
+    : m && m.state === 'off' ? ['Not scheduled', m.next ? `Next monitoring: ${m.next.day ? dayName(m.next.day) : 'later'} at ${m.next.start}.` : 'No more monitoring times are set.'] : null
   return (
     <div className="grid">
       <div className="col">
         <div className="card">
           <div className="k">Right now</div>
-          <div className="big">{now ? now.label : 'Not observed'}</div>
-          <div className="k">{now ? now.note : d.last_seen ? `No reading right now. Last seen at ${clock(d.last_seen)}.` : 'No posture readings yet.'}</div>
+          <div className="big">{paused ? paused[0] : now ? now.label : 'Not observed'}</div>
+          <div className="k">{paused ? paused[1] : now ? now.note : d.last_seen ? `No reading right now. Last seen at ${clock(d.last_seen)}.` : 'No posture readings yet.'}</div>
           <div className="between top"><span className="k">Today</span><span className="k tnum">{segs.length ? `${clock(s.first)} – ${clock(s.last)}` : ''}</span></div>
           <Timeline segs={segs} />
           <div className="between"><span className="k small">{segs.length ? `${span(s.observed)} observed` : 'Nothing observed yet today'}</span><span className="k small">{s.changes} {s.changes === 1 ? 'change' : 'changes'}</span></div>
@@ -176,15 +179,19 @@ function Reports({ base }) {
 function Schedule({ base }) {
   const [rows, err] = useData(`${base}/schedule`)
   const now = new Date(), day = (now.getDay() + 6) % 7, hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const isNow = r => (r.day ? r.day === today : r.weekday === day) && r.start <= hhmm && hhmm < r.end
+  const brk = r => r.break_start && r.break_start <= hhmm && hhmm < r.break_end
   return (
     <div className="card narrow">
       <div className="title">Monitoring times</div>
-      <div className="k">When this station is scheduled to be observed. Set in the Schedule section.</div>
+      <div className="k">When this station is scheduled to be observed. Monitoring pauses during a break and starts again by itself.</div>
       {err && <p className="err">{err}</p>}
       <table><tbody>{(rows || []).map((r, i) => (
-        <tr key={i} className={r.weekday === day && r.start <= hhmm && hhmm < r.end ? 'now' : ''}><td>{DAYS[r.weekday]}</td><td className="tnum">{r.start} – {r.end}</td><td className="k small">{r.weekday === day && r.start <= hhmm && hhmm < r.end ? 'Now' : ''}</td></tr>))}
+        <tr key={i} className={isNow(r) ? 'now' : ''}><td>{r.day ? dayName(r.day) : `Every ${DAYS[r.weekday]}`}</td><td className="tnum">{r.start} – {r.end}</td>
+          <td className="k small">{r.break_start ? `Break ${r.break_start} – ${r.break_end}` : ''}</td><td className="k small">{isNow(r) ? (brk(r) ? 'On break' : 'Now') : ''}</td></tr>))}
       </tbody></table>
-      {rows && !rows.length && <p className="k empty-note">No times have been set for you yet.</p>}
+      {rows && !rows.length && <p className="k empty-note">No times have been set for you yet, so you are monitored whenever the camera sees you.</p>}
     </div>
   )
 }
@@ -238,7 +245,7 @@ export default function Dashboard({ uid, onClose }) {
       </aside>
       <div className="content">
         <div className="head"><h1>{{ home: 'Dashboard', reports: 'Reports', schedule: 'Schedule', snapshots: 'Snapshots' }[page]}</h1>
-          {d && <span className="pill"><i className={`dot ${d.live ? 'live' : 'idle'}`} />{d.live ? 'Live' : 'Offline'}</span>}</div>
+          {d && (() => { const st = d.monitoring?.state, t = st === 'break' ? 'On break' : st === 'off' ? 'Off schedule' : d.live ? 'Live' : 'Offline'; return <span className="pill"><i className={`dot ${t === 'Live' ? 'live' : 'idle'}`} />{t}</span> })()}</div>
         {!d && err ? <div className="card narrow"><div className="title">This dashboard is not available</div><p className="k">{err}</p><button className="solid" onClick={onClose}>Back to admin</button></div>
           : !d ? <p className="k">Loading…</p>
           : page === 'home' ? <Home d={d} go={setPage} open={setPic} />

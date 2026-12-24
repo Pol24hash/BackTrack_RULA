@@ -39,6 +39,10 @@ def init_db():
         CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
         CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
+        have = {r["name"] for r in c.execute("PRAGMA table_info(schedules)")}
+        for col in ("day", "break_start", "break_end"):   # dated schedules with a break; old rows keep day = NULL and repeat weekly
+            if col not in have:
+                c.execute(f"ALTER TABLE schedules ADD COLUMN {col} TEXT")
         if "email" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:   # accounts made before the email column
             c.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
         have = {r["name"] for r in c.execute("PRAGMA table_info(seats)")}

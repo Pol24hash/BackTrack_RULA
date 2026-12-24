@@ -16,7 +16,9 @@ export default function Tile({ cam, onZoom }) {
   useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t) }, [])
   const connected = data !== null
   const combined = data?.combined?.final, final = combined ?? data?.rula?.final
+  const mon = data?.monitoring
   const message = data?.camera && data.camera !== 'ok' ? data.camera
+    : mon?.state === 'break' ? `On break · monitoring resumes at ${mon.until}`
     : !connected ? status
     : !data?.calibrated ? 'Waiting for an administrator to calibrate this camera' : ''
   return (
