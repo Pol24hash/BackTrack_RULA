@@ -1,25 +1,26 @@
-"""What a seated person sees on their own dashboard: today's posture, reports, schedule and saved pictures.
-Every route needs a login with the User role and a seat; each person only ever gets their own data."""
+"""The personal dashboard of one monitored person: today's posture, reports, schedule and saved pictures.
+People do not log in. An administrator opens it from Users (double-click a row) and sees that person's data.
+Every route needs an administrator login; the person must be a User with a seat."""
 import datetime, os, time
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
 from app import config
-from app.auth import current_user, db
+from app.auth import db, require_admin
 from app.history import GOOD
 
-router = APIRouter(prefix="/api/me")
+router = APIRouter(prefix="/api/admin/users/{uid}/view", dependencies=[Depends(require_admin)])
 EPOCH = datetime.date(1970, 1, 1)
 
-def seated(request: Request):
-    u = current_user(request)
-    if not u:
-        raise HTTPException(401, "Login required")
-    if u["role"] != "user":
-        raise HTTPException(403, "This page is for people who have a station")
+def seated(uid: int):
     with db() as c:
-        s = c.execute("SELECT id, code, cam, tag_mac FROM seats WHERE user_id=?", (u["id"],)).fetchone()
+        u = c.execute("SELECT id, username, full_name, role FROM users WHERE id=?", (uid,)).fetchone()
+        s = c.execute("SELECT id, code, cam, tag_mac FROM seats WHERE user_id=?", (uid,)).fetchone() if u else None
+    if not u:
+        raise HTTPException(404, "No such account")
+    if u["role"] != "user":
+        raise HTTPException(409, "Only User accounts have a personal dashboard")
     if not s:
-        raise HTTPException(403, "No station is assigned to this account yet")
+        raise HTTPException(409, "This person has no station yet. Assign a seat in Seat plan first.")
     return u, dict(s)
 
 def summary(segs):

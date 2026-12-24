@@ -170,3 +170,26 @@ main.wall { height: 100vh; display: flex; flex-direction: column; padding: 4px 8
 
 /* seat settings in the admin dashboard */
 .seatside h4 { margin: 18px 0 6px; } .field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); margin-bottom: 10px; } .field input, .field select { width: 100%; color: var(--fg); }
+tr.openable { cursor: pointer; }
+
+/* Accounts list (UsersTab) */
+.users .utools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; } .users .grow { flex: 1; }
+.users .search, .users .chip { display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px; border: 1px solid var(--line2); border-radius: 999px; background: var(--bg); color: var(--muted); }
+.users .search { width: 280px; max-width: 100%; } .users .search input, .users .chip select { border: 0; padding: 0; background: none; color: var(--fg); outline: none; height: 100%; width: 100%; }
+.users .chip select { width: auto; cursor: pointer; padding-right: 4px; } .users .search:focus-within, .users .chip:focus-within { outline: 2px solid var(--ink); outline-offset: 1px; }
+.users .pillb { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 18px; border-radius: 999px; }
+.users .pillb.solid { background: var(--ink); color: #fff; border-color: var(--ink); } .users .pillb.solid:hover:not(:disabled) { background: #262626; }
+.users .slot { height: 46px; display: flex; align-items: center; }   /* fixed height: the bar appearing must never move the table */
+.users .slot .note { margin: 0; }
+.users .bulk { display: flex; align-items: center; gap: 8px; padding: 4px 12px; background: var(--soft); border-radius: 12px; }
+.users .tablewrap { border: 1px solid var(--line); border-radius: 14px; overflow: auto; max-height: 64vh; }
+table.utable { margin: 0; } table.utable thead th { position: sticky; top: 0; z-index: 1; background: var(--soft); border-bottom: 1px solid var(--line2); padding: 6px 10px; }
+table.utable td { padding: 10px; } table.utable tbody tr:last-child td { border-bottom: 0; } table.utable tbody tr:hover { background: #fafafa; }
+table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width: 1%; }
+.sortb { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 4px 0; background: none; color: var(--fg); font-weight: 600; font-size: .85rem; } .sortb:hover:not(:disabled) { background: none; color: var(--muted); } .sortb svg { color: var(--faint); }
+.utable .who { display: inline-flex; align-items: center; gap: 10px; font-weight: 500; } .utable .muted { color: var(--muted); }
+.utable .ava { width: 28px; height: 28px; border-radius: 50%; background: #e5e7eb; display: grid; place-items: center; font-size: .8rem; font-weight: 600; flex: none; }
+.badge { display: inline-block; padding: 2px 12px; border-radius: 999px; font-size: .8rem; font-weight: 500; } .badge.on { background: #d1fae5; color: #065f46; } .badge.off { background: #e5e7eb; color: #52525b; }
+.icob { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; border-color: transparent; background: none; } .icob.del { color: #e11d48; } .icob:hover:not(:disabled) { background: var(--soft); }
+.users .empty { padding: 14px; margin: 0; }
+.modal .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .modal select { width: 100%; padding: 9px 12px; }

@@ -1,44 +1,125 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { del, get, post, put } from './api.js'
+import Dashboard from './Dashboard.jsx'
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const ROLE = { admin: 'Admin', user: 'User', pt: 'PT' }
 // Success messages are grey, anything else (an error from the server) is red
-const Msg = ({ text }) => <p className={`note ${/^(Account created|Password changed|Schedule added)$/.test(text) ? '' : 'err-line'}`}>{text}</p>
+const Msg = ({ text }) => <p className={`note ${/^(Account created|Account updated|Password changed|Schedule added|Deleted)$/.test(text) ? '' : 'err-line'}`}>{text}</p>
 const who = u => u.full_name ? `${u.full_name} (${u.username})` : u.username
 
+const ICON = {
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
+  role: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c0-3.5 3.6-6 8-6s8 2.5 8 6',
+  status: 'M12 3l2.4 2 3.1-.3.9 3 2.6 1.8-1 3 1 3-2.6 1.8-.9 3-3.1-.3-2.4 2-2.4-2-3.1.3-.9-3L3 17.5l1-3-1-3 2.6-1.8.9-3 3.1.3z',
+  export: 'M12 15V4M8 8l4-4 4 4M5 14v6h14v-6',
+  plus: 'M12 5v14M5 12h14',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
+  trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
+  sort: 'M8 9l4-4 4 4M8 15l4 4 4-4',
+}
+const Ico = ({ n, size = 16 }) => <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICON[n]} /></svg>
+const STATUS = u => (u.active ? 'Active' : 'Disabled')
+const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
+
+// Add a person or change one. `user` is null for a new account.
+function UserForm({ user, onClose, onSaved }) {
+  const [f, setF] = useState({ username: user?.username ?? '', full_name: user?.full_name ?? '', email: user?.email ?? '', role: user?.role ?? 'user', active: user ? user.active : true, password: '' })
+  const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+  const set = k => e => setF({ ...f, [k]: e.target.value })
+  const save = async e => {
+    e.preventDefault(); setErr(''); setBusy(true)
+    try {
+      if (user) await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
+      else await post('/api/admin/users', { username: f.username.trim(), full_name: f.full_name, email: f.email, role: f.role, password: f.password })
+      onSaved(user ? 'Account updated' : 'Account created')
+    } catch (x) { setErr(x.message); setBusy(false) }
+  }
+  return (
+    <div className="modalback" onClick={onClose} onContextMenu={e => e.stopPropagation()}>
+      <form className="modal" onClick={e => e.stopPropagation()} onSubmit={save} autoComplete="off">
+        <h2>{user ? 'Edit account' : 'Add user'}</h2>
+        <label>Username<input value={f.username} onChange={set('username')} disabled={!!user} autoFocus={!user} /></label>
+        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus={!!user} /></label>
+        <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
+        <div className="two">
+          <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+          {user && <label>Status<select value={f.active ? '1' : '0'} onChange={e => setF({ ...f, active: e.target.value === '1' })}><option value="1">Active</option><option value="0">Disabled</option></select></label>}
+        </div>
+        <label>{user ? 'New password (leave empty to keep the old one)' : 'Password (8 characters or more)'}
+          <input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
+        {err && <p className="err">{err}</p>}
+        <div className="row"><button type="submit" disabled={busy || !f.username || (!user && !f.password)}>{user ? 'Save' : 'Create account'}</button>
+          <button type="button" onClick={onClose}>Cancel</button></div>
+      </form>
+    </div>
+  )
+}
+
 export function UsersTab() {
-  const [users, setUsers] = useState([]), [msg, setMsg] = useState('')
-  const [f, setF] = useState({ username: '', full_name: '', role: 'user', password: '' })
+  const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
+  const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
+  const [picked, setPicked] = useState(new Set())
   const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
   useEffect(() => { load() }, [])
   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
-  const create = e => { e.preventDefault(); run(async () => { await post('/api/admin/users', f); setF({ ...f, username: '', full_name: '', password: '' }) }, 'Account created') }
+  const shown = users
+    .filter(u => (!roleF || u.role === roleF) && (!statusF || STATUS(u) === statusF) &&
+      (!q.trim() || `${u.full_name} ${u.username} ${u.email}`.toLowerCase().includes(q.trim().toLowerCase())))
+    .sort((a, b) => { const x = SORT[sort.key](a), y = SORT[sort.key](b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || a.username.localeCompare(b.username) })
+  const chosen = shown.filter(u => picked.has(u.id)), allOn = shown.length > 0 && chosen.length === shown.length
+  const toggle = id => setPicked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
+  const head = (key, label) => <th><button className="sortb" onClick={() => setSort({ key, dir: sort.key === key ? -sort.dir : 1 })}>{label}<Ico n="sort" size={13} /></button></th>
+  const remove = list => confirm(list.length === 1 ? `Delete ${list[0].username}? Their schedule, seat and saved pictures are removed too.` : `Delete these ${list.length} accounts? Their schedules, seats and saved pictures are removed too.`) &&
+    run(async () => { for (const u of list) await del(`/api/admin/users/${u.id}`); setPicked(new Set()) }, 'Deleted')
+  const setActive = (list, active) => run(async () => { for (const u of list) await put(`/api/admin/users/${u.id}`, { active }); setPicked(new Set()) }, 'Account updated')
+  const exportCsv = () => {
+    const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`
+    const rows = [['Full name', 'Email', 'Username', 'Status', 'Role', 'Seat'], ...shown.map(u => [u.full_name, u.email, u.username, STATUS(u), ROLE[u.role], u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : ''])]
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'accounts.csv'; a.click(); URL.revokeObjectURL(a.href)
+  }
   return (
-    <div>
-      <form className="row wrap" onSubmit={create} autoComplete="off">
-        <input placeholder="Username" value={f.username} onChange={e => setF({ ...f, username: e.target.value })} />
-        <input placeholder="Full name" value={f.full_name} onChange={e => setF({ ...f, full_name: e.target.value })} />
-        <select value={f.role} onChange={e => setF({ ...f, role: e.target.value })}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-        <input type="password" placeholder="Password (8+)" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} autoComplete="new-password" />
-        <button type="submit" disabled={!f.username || !f.password}>Create account</button>
-      </form>
-      <Msg text={msg} />
-      <table className="adm"><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Seat</th><th>Status</th><th></th></tr></thead><tbody>
-        {users.map(u => (
-          <tr key={u.id} className={u.active ? '' : 'off'}>
-            <td>{u.username}</td><td>{u.full_name}</td>
-            <td><select value={u.role} onChange={e => run(() => put(`/api/admin/users/${u.id}`, { role: e.target.value }))}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>
-            <td>{u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : '—'}</td>
-            <td>{u.active ? 'Active' : 'Disabled'}</td>
-            <td className="acts">
-              <button onClick={() => run(() => put(`/api/admin/users/${u.id}`, { active: !u.active }))}>{u.active ? 'Disable' : 'Enable'}</button>
-              <button onClick={() => { const p = prompt(`New password for ${u.username} (8+ characters):`); if (p) run(() => put(`/api/admin/users/${u.id}`, { password: p }), 'Password changed') }}>Reset password</button>
-              <button onClick={() => confirm(`Delete ${u.username}? Their schedule and seat are removed too.`) && run(() => del(`/api/admin/users/${u.id}`))}>Delete</button>
-            </td>
-          </tr>))}
-      </tbody></table>
-      <p className="note">Admin: manages this dashboard. User: the person who is monitored (can have a seat and a schedule, and logs in to see their own dashboard once they have a seat). PT: staff account.</p>
+    <div className="users">
+      <div className="utools">
+        <label className="search"><Ico n="search" /><input placeholder="Search" value={q} onChange={e => setQ(e.target.value)} /></label>
+        <label className="chip"><Ico n="role" /><select value={roleF} onChange={e => setRoleF(e.target.value)}><option value="">Role</option>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+        <label className="chip"><Ico n="status" /><select value={statusF} onChange={e => setStatusF(e.target.value)}><option value="">Status</option><option>Active</option><option>Disabled</option></select></label>
+        <span className="grow" />
+        <button className="pillb" onClick={exportCsv} disabled={!shown.length}><Ico n="export" /> Export</button>
+        <button className="pillb solid" onClick={() => setForm(null)}><Ico n="plus" /> Add User</button>
+      </div>
+      <div className="slot">{chosen.length > 0 ? <div className="bulk"><strong>{chosen.length} selected</strong>
+        <button onClick={() => setActive(chosen, true)}>Enable</button><button onClick={() => setActive(chosen, false)}>Disable</button><button onClick={() => remove(chosen)}>Delete</button>
+        <button onClick={() => setPicked(new Set())}>Clear</button></div> : <Msg text={msg} />}</div>
+      <div className="tablewrap">
+        <table className="adm utable"><thead><tr>
+          <th className="chk"><input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? new Set() : new Set(shown.map(u => u.id)))} aria-label="Select all" /></th>
+          {head('name', 'Full Name')}{head('email', 'Email')}{head('username', 'Username')}{head('status', 'Status')}{head('role', 'Role')}{head('seat', 'Seat')}<th className="acts">Actions</th>
+        </tr></thead><tbody>
+          {shown.map(u => (
+            <tr key={u.id} className={`${u.active ? '' : 'off'} ${u.role === 'user' ? 'openable' : ''}`}
+              title={u.role === 'user' ? "Double-click to open this person's dashboard" : undefined}
+              onDoubleClick={e => u.role === 'user' && !e.target.closest('button, select, input') && setViewing(u.id)}>
+              <td className="chk"><input type="checkbox" checked={picked.has(u.id)} onChange={() => toggle(u.id)} aria-label={`Select ${u.username}`} /></td>
+              <td><span className="who"><span className="ava">{(u.full_name || u.username)[0].toUpperCase()}</span>{u.full_name || u.username}</span></td>
+              <td className="muted">{u.email || '—'}</td>
+              <td>{u.username}</td>
+              <td><span className={`badge ${u.active ? 'on' : 'off'}`}>{STATUS(u)}</span></td>
+              <td>{ROLE[u.role]}</td>
+              <td>{u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : '—'}</td>
+              <td className="acts">
+                <button className="icob" title="Edit" aria-label={`Edit ${u.username}`} onClick={() => setForm(u)}><Ico n="edit" /></button>
+                <button className="icob del" title="Delete" aria-label={`Delete ${u.username}`} onClick={() => remove([u])}><Ico n="trash" /></button>
+              </td>
+            </tr>))}
+        </tbody></table>
+        {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
+      </div>
+      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account.</p>
+      {form !== undefined && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
     </div>
   )
 }
@@ -159,7 +240,7 @@ export function SeatsTab() {
             </select></div>
           <div className="field">Workstation tag address (Bluetooth)
             <input key={`${seat.id}-${seat.tag_mac}`} defaultValue={seat.tag_mac ?? ''} placeholder="C4:7F:51:02:04:08" onBlur={e => e.target.value.trim().toUpperCase() !== (seat.tag_mac ?? '') && change({ tag_mac: e.target.value })} onKeyDown={e => e.key === 'Enter' && e.target.blur()} /></div>
-          <p className="note">The person in this seat sees the posture of this camera on their own dashboard. Each channel can belong to one seat only.</p>
+          <p className="note">The person in this seat gets their personal dashboard from this camera (open it with a double-click on their row in Users). Each channel can belong to one seat only.</p>
           <Msg text={msg} />
           <p className="note">Click a seat on the plan to select it. Only accounts with the User role can be seated, and each person has one seat; seating them somewhere else moves them.</p>
         </div>)}

@@ -1,0 +1,263 @@
+diff --git a/backend/app/admin.py b/backend/app/admin.py
+index df14c73..1fc6aa9 100644
+--- a/backend/app/admin.py
++++ b/backend/app/admin.py
+@@ -13,10 +13,12 @@ class NewUser(BaseModel):
+     username: str
+     password: str
+     full_name: str = ""
++    email: str = ""
+     role: str
+ 
+ class UserChange(BaseModel):
+     full_name: str | None = None
++    email: str | None = None
+     role: str | None = None
+     active: bool | None = None
+     password: str | None = None
+@@ -33,25 +35,32 @@ class SeatChange(BaseModel):
+     cam: int | None = None       # the camera channel that watches this seat; null = none
+     tag_mac: str | None = None   # Bluetooth address of the workstation tag, like C4:7F:51:02:04:08; null or empty = none
+ 
++def clean_email(e):
++    e = (e or "").strip()[:120]
++    if e and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", e):
++        raise HTTPException(400, "That email address does not look right")
++    return e
++
+ def other_admins(c, uid):
+     return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (uid,)).fetchone()[0]
+ 
+ @router.get("/users")
+ def users():
+     with db() as c:
+-        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.role, u.active, s.id AS seat_id, s.code AS seat_code
++        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, s.id AS seat_id, s.code AS seat_code
+             FROM users u LEFT JOIN seats s ON s.user_id = u.id ORDER BY u.role, u.username""")]
+ 
+ @router.post("/users")
+ def add_user(b: NewUser):
+     check_username(b.username); check_new_password(b.password)
++    email = clean_email(b.email)
+     if b.role not in ROLES:
+         raise HTTPException(400, "Role must be admin, user or pt")
+     with db() as c:
+         if c.execute("SELECT 1 FROM users WHERE username=?", (b.username,)).fetchone():
+             raise HTTPException(409, "That username is already taken")
+-        c.execute("INSERT INTO users(username, full_name, role, pw) VALUES(?,?,?,?)",
+-                  (b.username, b.full_name.strip()[:80], b.role, hash_pw(b.password)))
++        c.execute("INSERT INTO users(username, full_name, email, role, pw) VALUES(?,?,?,?,?)",
++                  (b.username, b.full_name.strip()[:80], email, b.role, hash_pw(b.password)))
+     return {"ok": True}
+ 
+ @router.put("/users/{uid}")
+@@ -73,8 +82,9 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
+         if role != "user" or not active:
+             c.execute("UPDATE seats SET user_id=NULL WHERE user_id=?", (uid,))     # only active 'user' accounts sit
+             c.execute("DELETE FROM schedules WHERE user_id=?", (uid,))
+-        c.execute("UPDATE users SET full_name=?, role=?, active=?, pw=? WHERE id=?",
+-                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80], role, active,
++        c.execute("UPDATE users SET full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
++                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
++                   clean_email(b.email) if b.email is not None else u["email"], role, active,
+                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
+     return {"ok": True}
+ 
+diff --git a/backend/app/auth.py b/backend/app/auth.py
+index a86e1b5..b0baa38 100644
+--- a/backend/app/auth.py
++++ b/backend/app/auth.py
+@@ -39,6 +39,8 @@ def init_db():
+         CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
+         CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
++        if "email" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:   # accounts made before the email column
++            c.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+         have = {r["name"] for r in c.execute("PRAGMA table_info(seats)")}
+         for col, kind in (("cam", "INTEGER"), ("tag_mac", "TEXT")):   # databases made before the personal dashboard existed
+             if col not in have:
+diff --git a/frontend/src/AdminTabs.jsx b/frontend/src/AdminTabs.jsx
+index 5e30289..e2813a8 100644
+--- a/frontend/src/AdminTabs.jsx
++++ b/frontend/src/AdminTabs.jsx
+@@ -6,44 +6,120 @@ import Dashboard from './Dashboard.jsx'
+ const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+ const ROLE = { admin: 'Admin', user: 'User', pt: 'PT' }
+ // Success messages are grey, anything else (an error from the server) is red
+-const Msg = ({ text }) => <p className={`note ${/^(Account created|Password changed|Schedule added)$/.test(text) ? '' : 'err-line'}`}>{text}</p>
++const Msg = ({ text }) => <p className={`note ${/^(Account created|Account updated|Password changed|Schedule added|Deleted)$/.test(text) ? '' : 'err-line'}`}>{text}</p>
+ const who = u => u.full_name ? `${u.full_name} (${u.username})` : u.username
+ 
++const ICON = {
++  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4',
++  role: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20c0-3.5 3.6-6 8-6s8 2.5 8 6',
++  status: 'M12 3l2.4 2 3.1-.3.9 3 2.6 1.8-1 3 1 3-2.6 1.8-.9 3-3.1-.3-2.4 2-2.4-2-3.1.3-.9-3L3 17.5l1-3-1-3 2.6-1.8.9-3 3.1.3z',
++  export: 'M12 15V4M8 8l4-4 4 4M5 14v6h14v-6',
++  plus: 'M12 5v14M5 12h14',
++  edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4',
++  trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v6M14 11v6',
++  sort: 'M8 9l4-4 4 4M8 15l4 4 4-4',
++}
++const Ico = ({ n, size = 16 }) => <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICON[n]} /></svg>
++const STATUS = u => (u.active ? 'Active' : 'Disabled')
++const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
++
++// Add a person or change one. `user` is null for a new account.
++function UserForm({ user, onClose, onSaved }) {
++  const [f, setF] = useState({ username: user?.username ?? '', full_name: user?.full_name ?? '', email: user?.email ?? '', role: user?.role ?? 'user', active: user ? user.active : true, password: '' })
++  const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
++  const set = k => e => setF({ ...f, [k]: e.target.value })
++  const save = async e => {
++    e.preventDefault(); setErr(''); setBusy(true)
++    try {
++      if (user) await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
++      else await post('/api/admin/users', { username: f.username.trim(), full_name: f.full_name, email: f.email, role: f.role, password: f.password })
++      onSaved(user ? 'Account updated' : 'Account created')
++    } catch (x) { setErr(x.message); setBusy(false) }
++  }
++  return (
++    <div className="modalback" onClick={onClose} onContextMenu={e => e.stopPropagation()}>
++      <form className="modal" onClick={e => e.stopPropagation()} onSubmit={save} autoComplete="off">
++        <h2>{user ? 'Edit account' : 'Add user'}</h2>
++        <label>Username<input value={f.username} onChange={set('username')} disabled={!!user} autoFocus={!user} /></label>
++        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus={!!user} /></label>
++        <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
++        <div className="two">
++          <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
++          {user && <label>Status<select value={f.active ? '1' : '0'} onChange={e => setF({ ...f, active: e.target.value === '1' })}><option value="1">Active</option><option value="0">Disabled</option></select></label>}
++        </div>
++        <label>{user ? 'New password (leave empty to keep the old one)' : 'Password (8 characters or more)'}
++          <input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
++        {err && <p className="err">{err}</p>}
++        <div className="row"><button type="submit" disabled={busy || !f.username || (!user && !f.password)}>{user ? 'Save' : 'Create account'}</button>
++          <button type="button" onClick={onClose}>Cancel</button></div>
++      </form>
++    </div>
++  )
++}
++
+ export function UsersTab() {
+-  const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null)
+-  const [f, setF] = useState({ username: '', full_name: '', role: 'user', password: '' })
++  const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
++  const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
++  const [picked, setPicked] = useState(new Set())
+   const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
+   useEffect(() => { load() }, [])
+   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
+-  const create = e => { e.preventDefault(); run(async () => { await post('/api/admin/users', f); setF({ ...f, username: '', full_name: '', password: '' }) }, 'Account created') }
++  const shown = users
++    .filter(u => (!roleF || u.role === roleF) && (!statusF || STATUS(u) === statusF) &&
++      (!q.trim() || `${u.full_name} ${u.username} ${u.email}`.toLowerCase().includes(q.trim().toLowerCase())))
++    .sort((a, b) => { const x = SORT[sort.key](a), y = SORT[sort.key](b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || a.username.localeCompare(b.username) })
++  const chosen = shown.filter(u => picked.has(u.id)), allOn = shown.length > 0 && chosen.length === shown.length
++  const toggle = id => setPicked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n })
++  const head = (key, label) => <th><button className="sortb" onClick={() => setSort({ key, dir: sort.key === key ? -sort.dir : 1 })}>{label}<Ico n="sort" size={13} /></button></th>
++  const remove = list => confirm(list.length === 1 ? `Delete ${list[0].username}? Their schedule, seat and saved pictures are removed too.` : `Delete these ${list.length} accounts? Their schedules, seats and saved pictures are removed too.`) &&
++    run(async () => { for (const u of list) await del(`/api/admin/users/${u.id}`); setPicked(new Set()) }, 'Deleted')
++  const setActive = (list, active) => run(async () => { for (const u of list) await put(`/api/admin/users/${u.id}`, { active }); setPicked(new Set()) }, 'Account updated')
++  const exportCsv = () => {
++    const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`
++    const rows = [['Full name', 'Email', 'Username', 'Status', 'Role', 'Seat'], ...shown.map(u => [u.full_name, u.email, u.username, STATUS(u), ROLE[u.role], u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : ''])]
++    const a = document.createElement('a')
++    a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'accounts.csv'; a.click(); URL.revokeObjectURL(a.href)
++  }
+   return (
+-    <div>
+-      <form className="row wrap" onSubmit={create} autoComplete="off">
+-        <input placeholder="Username" value={f.username} onChange={e => setF({ ...f, username: e.target.value })} />
+-        <input placeholder="Full name" value={f.full_name} onChange={e => setF({ ...f, full_name: e.target.value })} />
+-        <select value={f.role} onChange={e => setF({ ...f, role: e.target.value })}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+-        <input type="password" placeholder="Password (8+)" value={f.password} onChange={e => setF({ ...f, password: e.target.value })} autoComplete="new-password" />
+-        <button type="submit" disabled={!f.username || !f.password}>Create account</button>
+-      </form>
+-      <Msg text={msg} />
+-      <p className="note">Double-click a person to open their dashboard.</p>
+-      <table className="adm"><thead><tr><th>Username</th><th>Name</th><th>Role</th><th>Seat</th><th>Status</th><th></th></tr></thead><tbody>
+-        {users.map(u => (
+-          <tr key={u.id} className={`${u.active ? '' : 'off'} openable`} title="Double-click to open this person's dashboard"
+-            onDoubleClick={e => !e.target.closest('button, select, input') && setViewing(u.id)}>
+-            <td>{u.username}</td><td>{u.full_name}</td>
+-            <td><select value={u.role} onChange={e => run(() => put(`/api/admin/users/${u.id}`, { role: e.target.value }))}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></td>
+-            <td>{u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : '—'}</td>
+-            <td>{u.active ? 'Active' : 'Disabled'}</td>
+-            <td className="acts">
+-              <button onClick={() => run(() => put(`/api/admin/users/${u.id}`, { active: !u.active }))}>{u.active ? 'Disable' : 'Enable'}</button>
+-              <button onClick={() => { const p = prompt(`New password for ${u.username} (8+ characters):`); if (p) run(() => put(`/api/admin/users/${u.id}`, { password: p }), 'Password changed') }}>Reset password</button>
+-              <button onClick={() => confirm(`Delete ${u.username}? Their schedule and seat are removed too.`) && run(() => del(`/api/admin/users/${u.id}`))}>Delete</button>
+-            </td>
+-          </tr>))}
+-      </tbody></table>
++    <div className="users">
++      <div className="utools">
++        <label className="search"><Ico n="search" /><input placeholder="Search" value={q} onChange={e => setQ(e.target.value)} /></label>
++        <label className="chip"><Ico n="role" /><select value={roleF} onChange={e => setRoleF(e.target.value)}><option value="">Role</option>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
++        <label className="chip"><Ico n="status" /><select value={statusF} onChange={e => setStatusF(e.target.value)}><option value="">Status</option><option>Active</option><option>Disabled</option></select></label>
++        <span className="grow" />
++        <button className="pillb" onClick={exportCsv} disabled={!shown.length}><Ico n="export" /> Export</button>
++        <button className="pillb solid" onClick={() => setForm(null)}><Ico n="plus" /> Add User</button>
++      </div>
++      <div className="slot">{chosen.length > 0 ? <div className="bulk"><strong>{chosen.length} selected</strong>
++        <button onClick={() => setActive(chosen, true)}>Enable</button><button onClick={() => setActive(chosen, false)}>Disable</button><button onClick={() => remove(chosen)}>Delete</button>
++        <button onClick={() => setPicked(new Set())}>Clear</button></div> : <Msg text={msg} />}</div>
++      <div className="tablewrap">
++        <table className="adm utable"><thead><tr>
++          <th className="chk"><input type="checkbox" checked={allOn} onChange={() => setPicked(allOn ? new Set() : new Set(shown.map(u => u.id)))} aria-label="Select all" /></th>
++          {head('name', 'Full Name')}{head('email', 'Email')}{head('username', 'Username')}{head('status', 'Status')}{head('role', 'Role')}{head('seat', 'Seat')}<th className="acts">Actions</th>
++        </tr></thead><tbody>
++          {shown.map(u => (
++            <tr key={u.id} className={`${u.active ? '' : 'off'} ${u.role === 'user' ? 'openable' : ''}`}
++              title={u.role === 'user' ? "Double-click to open this person's dashboard" : undefined}
++              onDoubleClick={e => u.role === 'user' && !e.target.closest('button, select, input') && setViewing(u.id)}>
++              <td className="chk"><input type="checkbox" checked={picked.has(u.id)} onChange={() => toggle(u.id)} aria-label={`Select ${u.username}`} /></td>
++              <td><span className="who"><span className="ava">{(u.full_name || u.username)[0].toUpperCase()}</span>{u.full_name || u.username}</span></td>
++              <td className="muted">{u.email || '—'}</td>
++              <td>{u.username}</td>
++              <td><span className={`badge ${u.active ? 'on' : 'off'}`}>{STATUS(u)}</span></td>
++              <td>{ROLE[u.role]}</td>
++              <td>{u.seat_code ? `Seat ${u.seat_id} (${u.seat_code})` : '—'}</td>
++              <td className="acts">
++                <button className="icob" title="Edit" aria-label={`Edit ${u.username}`} onClick={() => setForm(u)}><Ico n="edit" /></button>
++                <button className="icob del" title="Delete" aria-label={`Delete ${u.username}`} onClick={() => remove([u])}><Ico n="trash" /></button>
++              </td>
++            </tr>))}
++        </tbody></table>
++        {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
++      </div>
++      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account.</p>
++      {form !== undefined && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
+-      <p className="note">Admin: manages this dashboard. User: the person who is monitored (can have a seat and a schedule; double-click the row to see their dashboard). PT: staff account.</p>
+     </div>
+   )
+ }
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 36cb1c6..bfb39ee 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -171,3 +171,25 @@ main.wall { height: 100vh; display: flex; flex-direction: column; padding: 4px 8
+ /* seat settings in the admin dashboard */
+ .seatside h4 { margin: 18px 0 6px; } .field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); margin-bottom: 10px; } .field input, .field select { width: 100%; color: var(--fg); }
+ tr.openable { cursor: pointer; }
++
++/* Accounts list (UsersTab) */
++.users .utools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; } .users .grow { flex: 1; }
++.users .search, .users .chip { display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; height: 40px; border: 1px solid var(--line2); border-radius: 999px; background: var(--bg); color: var(--muted); }
++.users .search { width: 280px; max-width: 100%; } .users .search input, .users .chip select { border: 0; padding: 0; background: none; color: var(--fg); outline: none; height: 100%; width: 100%; }
++.users .chip select { width: auto; cursor: pointer; padding-right: 4px; } .users .search:focus-within, .users .chip:focus-within { outline: 2px solid var(--ink); outline-offset: 1px; }
++.users .pillb { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 18px; border-radius: 999px; }
++.users .pillb.solid { background: var(--ink); color: #fff; border-color: var(--ink); } .users .pillb.solid:hover:not(:disabled) { background: #262626; }
++.users .slot { height: 46px; display: flex; align-items: center; }   /* fixed height: the bar appearing must never move the table */
++.users .slot .note { margin: 0; }
++.users .bulk { display: flex; align-items: center; gap: 8px; padding: 4px 12px; background: var(--soft); border-radius: 12px; }
++.users .tablewrap { border: 1px solid var(--line); border-radius: 14px; overflow: auto; max-height: 64vh; }
++table.utable { margin: 0; } table.utable thead th { position: sticky; top: 0; z-index: 1; background: var(--soft); border-bottom: 1px solid var(--line2); padding: 6px 10px; }
++table.utable td { padding: 10px; } table.utable tbody tr:last-child td { border-bottom: 0; } table.utable tbody tr:hover { background: #fafafa; }
++table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width: 1%; }
++.sortb { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 4px 0; background: none; color: var(--fg); font-weight: 600; font-size: .85rem; } .sortb:hover:not(:disabled) { background: none; color: var(--muted); } .sortb svg { color: var(--faint); }
++.utable .who { display: inline-flex; align-items: center; gap: 10px; font-weight: 500; } .utable .muted { color: var(--muted); }
++.utable .ava { width: 28px; height: 28px; border-radius: 50%; background: #e5e7eb; display: grid; place-items: center; font-size: .8rem; font-weight: 600; flex: none; }
++.badge { display: inline-block; padding: 2px 12px; border-radius: 999px; font-size: .8rem; font-weight: 500; } .badge.on { background: #d1fae5; color: #065f46; } .badge.off { background: #e5e7eb; color: #52525b; }
++.icob { display: inline-grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 8px; border-color: transparent; background: none; } .icob.del { color: #e11d48; } .icob:hover:not(:disabled) { background: var(--soft); }
++.users .empty { padding: 14px; margin: 0; }
++.modal .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .modal select { width: 100%; padding: 9px 12px; }

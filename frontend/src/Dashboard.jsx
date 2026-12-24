@@ -2,8 +2,8 @@ import { useEffect, useState } from 'react'
 import { del, get } from './api.js'
 import './Dashboard.css'
 
-// A seated person's own dashboard: today's posture, reports, their schedule and the pictures saved of bad posture.
-// It only shows their own data and never any video. The live wall keeps running underneath, so the readings keep being recorded.
+// The personal dashboard of one monitored person: today's posture, reports, their schedule and the pictures saved of bad posture.
+// People do not log in: an administrator opens it by double-clicking the person in Users. It never shows video.
 
 const POSTURE = {
   upright: { label: 'Upright', note: 'Sitting up straight.', color: '#10b981' },
@@ -122,10 +122,10 @@ function Home({ d, go, open }) {
   )
 }
 
-function Reports() {
+function Reports({ base }) {
   const [by, setBy] = useState('days')
   const length = { days: 30, weeks: 84, months: 365 }[by], start = midnight(length - 1)
-  const [rows, err] = useData(`/api/me/reports?since=${start.getTime() / 1000}&offset=${-new Date().getTimezoneOffset() * 60}`)
+  const [rows, err] = useData(`${base}/reports?since=${start.getTime() / 1000}&offset=${-new Date().getTimezoneOffset() * 60}`)
   const key = day => {
     if (by === 'days') return day
     const [y, m, dd] = day.split('-').map(Number)
@@ -173,13 +173,13 @@ function Reports() {
   )
 }
 
-function Schedule() {
-  const [rows, err] = useData('/api/me/schedule')
+function Schedule({ base }) {
+  const [rows, err] = useData(`${base}/schedule`)
   const now = new Date(), day = (now.getDay() + 6) % 7, hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`
   return (
     <div className="card narrow">
-      <div className="title">Your monitoring times</div>
-      <div className="k">When your station is scheduled to be observed. An administrator sets this.</div>
+      <div className="title">Monitoring times</div>
+      <div className="k">When this station is scheduled to be observed. Set in the Schedule section.</div>
       {err && <p className="err">{err}</p>}
       <table><tbody>{(rows || []).map((r, i) => (
         <tr key={i} className={r.weekday === day && r.start <= hhmm && hhmm < r.end ? 'now' : ''}><td>{DAYS[r.weekday]}</td><td className="tnum">{r.start} – {r.end}</td><td className="k small">{r.weekday === day && r.start <= hhmm && hhmm < r.end ? 'Now' : ''}</td></tr>))}
@@ -189,21 +189,21 @@ function Schedule() {
   )
 }
 
-function Snapshots({ open }) {
-  const [rows, err, reload] = useData('/api/me/snapshots')
+function Snapshots({ base, open }) {
+  const [rows, err, reload] = useData(`${base}/snapshots`)
   const [msg, setMsg] = useState('')
   const remove = async g => {
     if (!confirm('Delete this picture? This cannot be undone.')) return
-    try { await del(`/api/me/snapshots/${g.id}`); setMsg('') } catch (e) { setMsg(e.message) }
+    try { await del(`${base}/snapshots/${g.id}`); setMsg('') } catch (e) { setMsg(e.message) }
     reload()
   }
   return (
     <div>
-      <p className="k lead">Pictures saved when a bad posture lasted a while. Only you can see them, and you can delete any of them.</p>
+      <p className="k lead">Pictures saved when a bad posture lasted a while. Only administrators can see them, and any of them can be deleted.</p>
       {(err || msg) && <p className="err">{err || msg}</p>}
       <div className="snaps">{(rows || []).map(g => (
         <div className="card pic" key={g.id}>
-          <button className="shot" onClick={() => open(g)} aria-label="Open picture"><img loading="lazy" src={`/api/me/snapshots/${g.id}/image`} alt={POSTURE[g.posture]?.label} /></button>
+          <button className="shot" onClick={() => open(g)} aria-label="Open picture"><img loading="lazy" src={`${base}/snapshots/${g.id}/image`} alt={POSTURE[g.posture]?.label} /></button>
           <div className="name"><Dot posture={g.posture} />{POSTURE[g.posture]?.label}</div>
           <div className="k small">{new Date(g.start * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {span(g.end - g.start)}</div>
           <button className="link small" onClick={() => remove(g)}>Delete</button>
@@ -213,11 +213,15 @@ function Snapshots({ open }) {
   )
 }
 
-export default function Dashboard({ logout }) {
+export default function Dashboard({ uid, onClose }) {
+  const base = `/api/admin/users/${uid}/view`
   const [page, setPage] = useState('home'), [menu, setMenu] = useState(false), [pic, setPic] = useState(null)
   const day = midnight(), next = midnight(-1)
-  const [d, err] = useData(`/api/me/dashboard?since=${day.getTime() / 1000}&until=${next.getTime() / 1000}`, 5000)
-  useEffect(() => { const esc = e => { if (e.key === 'Escape') { setPic(null); setMenu(false) } }; addEventListener('keydown', esc); return () => removeEventListener('keydown', esc) }, [])
+  const [d, err] = useData(`${base}/dashboard?since=${day.getTime() / 1000}&until=${next.getTime() / 1000}`, 5000)
+  useEffect(() => {   // Escape closes the picture or the menu, then the dashboard; the admin menu under it must not react to the same key
+    const esc = e => { if (e.key !== 'Escape') return; e.stopImmediatePropagation(); pic ? setPic(null) : menu ? setMenu(false) : onClose() }
+    addEventListener('keydown', esc, true); return () => removeEventListener('keydown', esc, true)
+  }, [pic, menu, onClose])
   const nav = [['home', 'Home'], ['reports', 'Reports'], ['schedule', 'Schedule'], ['snapshots', 'Snapshots']]
   const name = d?.name || ''
   return (
@@ -226,7 +230,7 @@ export default function Dashboard({ logout }) {
         <div className="brand"><svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true"><circle cx="18" cy="18" r="18" fill="#0a0a0a" /><path d="M20.5 8.5c-4.5 0-6.5 3-3.7 6 2.6 2.7 3.6 5 .8 9-1 1.4-2.6 2-4 2" fill="none" stroke="#fff" strokeWidth="2.4" strokeLinecap="round" /></svg>BackTrack</div>
         <nav>{nav.map(([k, v]) => <button key={k} className={page === k ? 'on' : ''} onClick={() => setPage(k)}><Icon n={k} />{v}</button>)}</nav>
         <div className="acct">
-          {menu && <><div className="backdrop" onClick={() => setMenu(false)} /><div className="pop"><button onClick={logout}>Log out</button></div></>}
+          {menu && <><div className="backdrop" onClick={() => setMenu(false)} /><div className="pop"><button onClick={onClose}>Back to admin</button></div></>}
           <span className="avatar">{(name || '?')[0].toUpperCase()}</span>
           <div className="who2"><strong>{name || '…'}</strong><div className="k small">{d ? `Station ${d.seat.code}` : ''}</div></div>
           <button className="more" onClick={() => setMenu(!menu)} aria-label="Account menu">···</button>
@@ -235,16 +239,16 @@ export default function Dashboard({ logout }) {
       <div className="content">
         <div className="head"><h1>{{ home: 'Dashboard', reports: 'Reports', schedule: 'Schedule', snapshots: 'Snapshots' }[page]}</h1>
           {d && <span className="pill"><i className={`dot ${d.live ? 'live' : 'idle'}`} />{d.live ? 'Live' : 'Offline'}</span>}</div>
-        {!d && err ? <div className="card narrow"><div className="title">Your dashboard is not available</div><p className="k">{err}</p><button className="solid" onClick={logout}>Log out</button></div>
+        {!d && err ? <div className="card narrow"><div className="title">This dashboard is not available</div><p className="k">{err}</p><button className="solid" onClick={onClose}>Back to admin</button></div>
           : !d ? <p className="k">Loading…</p>
           : page === 'home' ? <Home d={d} go={setPage} open={setPic} />
-          : page === 'reports' ? <Reports />
-          : page === 'schedule' ? <Schedule />
-          : <Snapshots open={setPic} />}
+          : page === 'reports' ? <Reports base={base} />
+          : page === 'schedule' ? <Schedule base={base} />
+          : <Snapshots base={base} open={setPic} />}
       </div>
       {pic && <div className="lightbox" onClick={() => setPic(null)}>
         <figure onClick={e => e.stopPropagation()}>
-          <img src={`/api/me/snapshots/${pic.id}/image`} alt={POSTURE[pic.posture]?.label} />
+          <img src={`${base}/snapshots/${pic.id}/image`} alt={POSTURE[pic.posture]?.label} />
           <figcaption><span className="name"><Dot posture={pic.posture} />{POSTURE[pic.posture]?.label}</span> <span className="k small">{new Date(pic.start * 1000).toLocaleString()}</span><button className="solid" onClick={() => setPic(null)}>Close</button></figcaption>
         </figure>
       </div>}

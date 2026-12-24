@@ -13,10 +13,12 @@ class NewUser(BaseModel):
     username: str
     password: str
     full_name: str = ""
+    email: str = ""
     role: str
 
 class UserChange(BaseModel):
     full_name: str | None = None
+    email: str | None = None
     role: str | None = None
     active: bool | None = None
     password: str | None = None
@@ -33,25 +35,32 @@ class SeatChange(BaseModel):
     cam: int | None = None       # the camera channel that watches this seat; null = none
     tag_mac: str | None = None   # Bluetooth address of the workstation tag, like C4:7F:51:02:04:08; null or empty = none
 
+def clean_email(e):
+    e = (e or "").strip()[:120]
+    if e and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", e):
+        raise HTTPException(400, "That email address does not look right")
+    return e
+
 def other_admins(c, uid):
     return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (uid,)).fetchone()[0]
 
 @router.get("/users")
 def users():
     with db() as c:
-        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.role, u.active, s.id AS seat_id, s.code AS seat_code
+        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, s.id AS seat_id, s.code AS seat_code
             FROM users u LEFT JOIN seats s ON s.user_id = u.id ORDER BY u.role, u.username""")]
 
 @router.post("/users")
 def add_user(b: NewUser):
     check_username(b.username); check_new_password(b.password)
+    email = clean_email(b.email)
     if b.role not in ROLES:
         raise HTTPException(400, "Role must be admin, user or pt")
     with db() as c:
         if c.execute("SELECT 1 FROM users WHERE username=?", (b.username,)).fetchone():
             raise HTTPException(409, "That username is already taken")
-        c.execute("INSERT INTO users(username, full_name, role, pw) VALUES(?,?,?,?)",
-                  (b.username, b.full_name.strip()[:80], b.role, hash_pw(b.password)))
+        c.execute("INSERT INTO users(username, full_name, email, role, pw) VALUES(?,?,?,?,?)",
+                  (b.username, b.full_name.strip()[:80], email, b.role, hash_pw(b.password)))
     return {"ok": True}
 
 @router.put("/users/{uid}")
@@ -73,8 +82,9 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
         if role != "user" or not active:
             c.execute("UPDATE seats SET user_id=NULL WHERE user_id=?", (uid,))     # only active 'user' accounts sit
             c.execute("DELETE FROM schedules WHERE user_id=?", (uid,))
-        c.execute("UPDATE users SET full_name=?, role=?, active=?, pw=? WHERE id=?",
-                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80], role, active,
+        c.execute("UPDATE users SET full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
+                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
+                   clean_email(b.email) if b.email is not None else u["email"], role, active,
                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
     return {"ok": True}
 
