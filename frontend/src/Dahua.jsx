@@ -37,27 +37,39 @@ export function ContextMenu({ at, items, close }) {
 }
 
 export function MainMenu({ section, setSection, back, logout }) {
-  const sec = SECTIONS.find(s => s.key === section)
-  const [tab, setTab] = useState(0)
-  useEffect(() => setTab(0), [section])
+  const key = SECTIONS.some(s => s.key === section) ? section : SECTIONS[0].key
+  const sec = SECTIONS.find(s => s.key === key)
+  const [tabAt, setTab] = useState(0), [slim, setSlim] = useState(() => { try { return localStorage.getItem('adminSlim') === '1' } catch { return false } })
+  useEffect(() => setTab(0), [key])
+  const tab = tabAt < sec.tabs.length ? tabAt : 0   // the old tab number can be too big for the new section for one render
+  const toggle = () => setSlim(v => { try { localStorage.setItem('adminSlim', v ? '0' : '1') } catch {} return !v })
+  const V = sec.tabs[tab][1]
   return (
     <div className="mainmenu">
       <header>
-        <button onClick={back}>{sec ? '‹ Back' : '‹ Live'}</button>
-        <strong>{sec ? `Admin Dashboard › ${sec.name}` : 'Admin Dashboard'}</strong>
-        <span className="hint">Right-click = back</span>
+        <button className="burger" onClick={toggle} aria-label={slim ? 'Show the menu names' : 'Hide the menu names'} aria-pressed={slim}><i /><i /><i /></button>
+        <strong>Admin Dashboard</strong>
+        <span className="hint">Right-click = back to live</span>
+        <button onClick={back}>‹ Live</button>
         <button onClick={logout}>Log out</button>
       </header>
-      {!sec ? (
-        <div className="tiles">
-          {SECTIONS.map(s => <button key={s.key} onClick={() => setSection(s.key)}><span>{s.icon}</span>{s.name}</button>)}
-        </div>
-      ) : (
-        <div className="secbody">
-          <nav>{sec.tabs.map(([t], i) => <button key={t} className={i === tab ? 'cur' : ''} onClick={() => setTab(i)}>{t}</button>)}</nav>
-          <div className="secpage"><h2>{sec.tabs[tab][0]}</h2>{(() => { const V = sec.tabs[tab][1]; return <V key={sec.key + tab} /> })()}</div>
-        </div>
-      )}
+      <div className={`adminbody ${slim ? 'slim' : ''}`}>
+        <nav className="sidepanel" aria-label="Admin sections">
+          {SECTIONS.map((s, i) => {
+            const on = s.key === key, many = s.tabs.length > 1
+            return (
+              <div key={s.key} className={`navgroup ${on ? 'on' : ''}`} style={{ '--i': i }}>
+                <button className={`navbtn ${on ? 'cur' : ''}`} title={s.name} aria-current={on ? 'page' : undefined} aria-expanded={many ? on : undefined} onClick={() => setSection(s.key)}>
+                  <span className="ico">{s.icon}</span><span className="lbl">{s.name}</span>{many && <span className="chev" aria-hidden="true">›</span>}
+                </button>
+                {many && <div className="sub"><div>{s.tabs.map(([t], j) => <button key={t} tabIndex={on ? 0 : -1} className={on && j === tab ? 'cur' : ''} onClick={() => setTab(j)}>{t}</button>)}</div></div>}
+              </div>)
+          })}
+        </nav>
+        <section className="mainpanel">
+          <div className="secpage" key={key + tab}><h2>{sec.tabs[tab][0]}</h2><V /></div>
+        </section>
+      </div>
     </div>
   )
 }

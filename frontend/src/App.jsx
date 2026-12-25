@@ -21,11 +21,11 @@ export default function App() {
     if (e.target.closest('input, textarea, select')) return
     e.preventDefault()
     if (login) setLogin(false)
-    else if (screen) setScreen(screen === 'menu' ? null : 'menu')
+    else if (screen) setScreen(null)
     else setCtx({ x: e.clientX, y: e.clientY })
   }
   useEffect(() => {
-    const esc = e => { if (e.key !== 'Escape') return; if (login) setLogin(false); else if (ctx) setCtx(null); else if (screen) setScreen(screen === 'menu' ? null : 'menu') }
+    const esc = e => { if (e.key !== 'Escape') return; if (login) setLogin(false); else if (ctx) setCtx(null); else if (screen) setScreen(null) }
     const shut = () => setCtx(null)
     addEventListener('keydown', esc); addEventListener('resize', shut)
     return () => { removeEventListener('keydown', esc); removeEventListener('resize', shut) }
@@ -66,7 +66,7 @@ export default function App() {
       {/* the live wall stops while the dashboard is open, so the cameras are not analysed twice */}
       {!screen && <div className={`wallgrid n${shown.length} pic-${fit}`}>{shown.map(n => <Tile key={n} cam={n} onZoom={max > 1 ? () => setView(shown.length === 1 ? null : [n]) : undefined} />)}</div>}
       {ctx && createPortal(<ContextMenu at={ctx} items={items} close={() => setCtx(null)} />, document.body)}
-      {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(screen === 'menu' ? null : 'menu')} logout={logout} />, document.body)}
+      {screen && createPortal(<MainMenu section={screen === 'menu' ? null : screen} setSection={setScreen} back={() => setScreen(null)} logout={logout} />, document.body)}
       {login && createPortal(<LoginModal onDone={() => { setLogin(false); setScreen('menu') }} onClose={() => setLogin(false)} />, document.body)}
     </main>
   )

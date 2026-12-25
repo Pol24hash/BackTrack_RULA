@@ -15,7 +15,10 @@ export default function AddUser({ users, onClose, onSaved }) {
   const monitored = f.role === 'user', last = monitored ? 2 : 0
   const set = k => e => setF({ ...f, [k]: e.target.value })
   useEffect(() => { get('/api/admin/seats').then(setSeats).catch(e => setErr(e.message)) }, [])
-  useEffect(() => { const k = e => e.key === 'Escape' && onClose(); window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k) }, [onClose])
+  useEffect(() => {   // Escape closes only this popup, not the admin dashboard behind it
+    const k = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); onClose() } }
+    window.addEventListener('keydown', k, true); return () => window.removeEventListener('keydown', k, true)
+  }, [onClose])
 
   const detailsError = () => {
     const name = f.username.trim()
