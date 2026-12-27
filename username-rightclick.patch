@@ -1,0 +1,186 @@
+diff --git a/backend/app/admin.py b/backend/app/admin.py
+index 697c11c..1854e03 100644
+--- a/backend/app/admin.py
++++ b/backend/app/admin.py
+@@ -25,6 +25,7 @@ class NewUser(BaseModel):
+     schedule: Plan | None = None # the monitoring dates and times (User role only)
+ 
+ class UserChange(BaseModel):
++    username: str | None = None
+     full_name: str | None = None
+     email: str | None = None
+     role: str | None = None
+@@ -139,11 +140,17 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
+             raise HTTPException(400, "There must be at least one active administrator")
+         if b.password is not None:
+             check_new_password(b.password)
++        name = u["username"]
++        if b.username is not None and b.username.strip() != name:
++            name = b.username.strip()
++            check_username(name)
++            if c.execute("SELECT 1 FROM users WHERE username=? AND id<>?", (name, uid)).fetchone():   # the column ignores upper/lower case
++                raise HTTPException(409, "That username is already taken")
+         if role != "user" or not active:
+             c.execute("UPDATE seats SET user_id=NULL WHERE user_id=?", (uid,))     # only active 'user' accounts sit
+             c.execute("DELETE FROM schedules WHERE user_id=?", (uid,))
+-        c.execute("UPDATE users SET full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
+-                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
++        c.execute("UPDATE users SET username=?, full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
++                  (name, (b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
+                    clean_email(b.email) if b.email is not None else u["email"], role, active,
+                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
+     return {"ok": True}
+diff --git a/frontend/src/AdminTabs.jsx b/frontend/src/AdminTabs.jsx
+index a6df10c..e8a17f4 100644
+--- a/frontend/src/AdminTabs.jsx
++++ b/frontend/src/AdminTabs.jsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useState } from 'react'
++import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+ import { createPortal } from 'react-dom'
+ import { del, get, post, put } from './api.js'
+ import Dashboard from './Dashboard.jsx'
+@@ -27,14 +27,18 @@ const STATUS = u => (u.active ? 'Active' : 'Disabled')
+ const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
+ 
+ // Change an existing account. New accounts go through the AddUser steps.
+-function UserForm({ user, onClose, onSaved }) {
+-  const [f, setF] = useState({ full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
++function UserForm({ user, users, onClose, onSaved }) {
++  const [f, setF] = useState({ username: user.username, full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
+   const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+   const set = k => e => setF({ ...f, [k]: e.target.value })
+   const save = async e => {
+-    e.preventDefault(); setErr(''); setBusy(true)
++    e.preventDefault(); setErr('')
++    const name = f.username.trim()
++    if (!name) return setErr('Enter a username.')
++    if (users.some(x => x.id !== user.id && x.username.toLowerCase() === name.toLowerCase())) return setErr('That username is already taken.')
++    setBusy(true)
+     try {
+-      await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
++      await put(`/api/admin/users/${user.id}`, { username: name, full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
+       onSaved('Account updated')
+     } catch (x) { setErr(x.message); setBusy(false) }
+   }
+@@ -42,8 +46,8 @@ function UserForm({ user, onClose, onSaved }) {
+     <div className="modalback" onClick={onClose} onContextMenu={e => e.stopPropagation()}>
+       <form className="modal" onClick={e => e.stopPropagation()} onSubmit={save} autoComplete="off">
+         <h2>Edit account</h2>
+-        <label>Username<input value={user.username} disabled /></label>
+-        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus /></label>
++        <label>Username<input value={f.username} onChange={set('username')} autoFocus /></label>
++        <label>Full name<input value={f.full_name} onChange={set('full_name')} /></label>
+         <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
+         <div className="two">
+           <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+@@ -58,10 +62,30 @@ function UserForm({ user, onClose, onSaved }) {
+   )
+ }
+ 
++// A small menu that opens where the mouse was clicked. It closes on any click outside, on Escape, and when the page moves.
++function PopMenu({ at, items, close }) {
++  const ref = useRef(null), [pos, setPos] = useState(at)
++  useLayoutEffect(() => {
++    const r = ref.current.getBoundingClientRect()
++    setPos({ x: Math.max(4, Math.min(at.x, innerWidth - r.width - 4)), y: Math.max(4, Math.min(at.y, innerHeight - r.height - 4)) })
++  }, [at])
++  useEffect(() => {
++    const key = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close() } }   // closes the menu only, not the admin dashboard
++    addEventListener('keydown', key, true); addEventListener('resize', close); addEventListener('blur', close); document.addEventListener('scroll', close, true)
++    return () => { removeEventListener('keydown', key, true); removeEventListener('resize', close); removeEventListener('blur', close); document.removeEventListener('scroll', close, true) }
++  }, [close])
++  return createPortal(<>
++    <div className="ctxback" onMouseDown={close} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); close() }} />
++    <div className="ctx popmenu" ref={ref} role="menu" style={{ left: pos.x, top: pos.y }} onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}>
++      {items.map((it, i) => it === '-' ? <hr key={i} /> : <button key={i} role="menuitem" disabled={it.off} className={it.danger ? 'danger' : ''} onClick={() => { close(); it.run() }}>{it.label}</button>)}
++    </div>
++  </>, document.body)
++}
++
+ export function UsersTab() {
+   const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
+   const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
+-  const [picked, setPicked] = useState(new Set())
++  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null)
+   const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
+   useEffect(() => { load() }, [])
+   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
+@@ -81,8 +105,24 @@ export function UsersTab() {
+     const a = document.createElement('a')
+     a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'accounts.csv'; a.click(); URL.revokeObjectURL(a.href)
+   }
++  const copy = text => navigator.clipboard?.writeText(text).then(() => setMsg('Copied'), () => setMsg('Could not copy')) ?? setMsg('Could not copy')
++  const rowMenu = (e, u) => {   // right-click on a person; if they are one of several selected rows the action covers all of them
++    e.preventDefault(); e.stopPropagation()
++    const list = chosen.length > 1 && chosen.some(x => x.id === u.id) ? chosen : [u], many = list.length > 1, sfx = many ? ` (${list.length} selected)` : ''
++    setMenu({ x: e.clientX, y: e.clientY, items: [
++      ...(u.role === 'user' && !many ? [{ label: 'Open dashboard', run: () => setViewing(u.id) }] : []),
++      ...(!many ? [{ label: 'Edit account', run: () => setForm(u) }, { label: 'Copy username', run: () => copy(u.username) }, '-'] : []),
++      list.every(x => x.active) ? { label: `Disable${sfx}`, run: () => setActive(list, false) } : { label: `Enable${sfx}`, run: () => setActive(list, true) },
++      '-', { label: `Delete${sfx}`, danger: true, run: () => remove(list) }] })
++  }
++  const areaMenu = e => {   // right-click anywhere else on this page
++    if (e.target.closest('input, select, textarea')) return e.stopPropagation()   // keep the browser's own copy and paste menu
++    e.preventDefault(); e.stopPropagation()
++    setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Add user', run: () => setForm(null) }, { label: 'Export to CSV', off: !shown.length, run: exportCsv }, { label: 'Refresh', run: load },
++      ...(picked.size ? ['-', { label: 'Clear selection', run: () => setPicked(new Set()) }] : [])] })
++  }
+   return (
+-    <div className="users">
++    <div className="users" onContextMenu={areaMenu}>
+       <div className="utools">
+         <label className="search"><Ico n="search" /><input placeholder="Search" value={q} onChange={e => setQ(e.target.value)} /></label>
+         <label className="chip"><Ico n="role" /><select value={roleF} onChange={e => setRoleF(e.target.value)}><option value="">Role</option>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+@@ -102,6 +142,7 @@ export function UsersTab() {
+           {shown.map(u => (
+             <tr key={u.id} className={`${u.active ? '' : 'off'} ${u.role === 'user' ? 'openable' : ''}`}
+               title={u.role === 'user' ? "Double-click to open this person's dashboard" : undefined}
++              onContextMenu={e => rowMenu(e, u)}
+               onDoubleClick={e => u.role === 'user' && !e.target.closest('button, select, input') && setViewing(u.id)}>
+               <td className="chk"><input type="checkbox" checked={picked.has(u.id)} onChange={() => toggle(u.id)} aria-label={`Select ${u.username}`} /></td>
+               <td><span className="who"><span className="ava">{(u.full_name || u.username)[0].toUpperCase()}</span>{u.full_name || u.username}</span></td>
+@@ -118,9 +159,10 @@ export function UsersTab() {
+         </tbody></table>
+         {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
+       </div>
+-      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account.</p>
++      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account. Right-click a row for more actions.</p>
+       {form === null && <AddUser users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+-      {form && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
++      {form && <UserForm user={form} users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
++      {menu && <PopMenu at={menu} items={menu.items} close={() => setMenu(null)} />}
+       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
+     </div>
+   )
+diff --git a/frontend/src/Dahua.jsx b/frontend/src/Dahua.jsx
+index f5a2c24..0812eaa 100644
+--- a/frontend/src/Dahua.jsx
++++ b/frontend/src/Dahua.jsx
+@@ -49,7 +49,7 @@ export function MainMenu({ section, setSection, back, logout }) {
+       <header>
+         <button className="burger" onClick={toggle} aria-label={slim ? 'Show the menu names' : 'Hide the menu names'} aria-pressed={slim}><i /><i /><i /></button>
+         <strong>Admin Dashboard</strong>
+-        <span className="hint">Right-click = back to live</span>
++        <span className="hint">Esc = back to live</span>
+         <button onClick={back}>‹ Live</button>
+         <button onClick={logout}>Log out</button>
+       </header>
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index 56cb007..d423aae 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -251,3 +251,13 @@ table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width:
+ .sched .check,.modal .check{display:flex;flex-direction:row;align-items:center;gap:8px}
+ .sched .check input{width:auto}
+ .pickplan .plan{width:300px}
++
++/* right-click menu in Users */
++.ctxback { position: fixed; inset: 0; z-index: 59; }
++.popmenu { z-index: 60; animation: ctxin .14s ease both; transform-origin: top left; }
++.popmenu button:disabled { color: var(--faint); cursor: default; } .popmenu button:disabled:hover { background: none; }
++.popmenu button.danger { color: #b91c1c; } .popmenu button.danger:hover { background: #fef2f2; }
++@keyframes ctxin { from { opacity: 0; transform: scale(.94); } }
++@media (prefers-reduced-motion: reduce) { .popmenu { animation: none; } }
++.secpage:has(> .users) { display: flex; flex-direction: column; }
++.secpage > .users { flex: 1; }   /* the whole page answers to the right-click menu */

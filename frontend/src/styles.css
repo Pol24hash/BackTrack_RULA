@@ -251,3 +251,13 @@ table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width:
 .sched .check,.modal .check{display:flex;flex-direction:row;align-items:center;gap:8px}
 .sched .check input{width:auto}
 .pickplan .plan{width:300px}
+
+/* right-click menu in Users */
+.ctxback { position: fixed; inset: 0; z-index: 59; }
+.popmenu { z-index: 60; animation: ctxin .14s ease both; transform-origin: top left; }
+.popmenu button:disabled { color: var(--faint); cursor: default; } .popmenu button:disabled:hover { background: none; }
+.popmenu button.danger { color: #b91c1c; } .popmenu button.danger:hover { background: #fef2f2; }
+@keyframes ctxin { from { opacity: 0; transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .popmenu { animation: none; } }
+.secpage:has(> .users) { display: flex; flex-direction: column; }
+.secpage > .users { flex: 1; }   /* the whole page answers to the right-click menu */

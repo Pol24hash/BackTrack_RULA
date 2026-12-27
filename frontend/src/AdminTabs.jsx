@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { del, get, post, put } from './api.js'
 import Dashboard from './Dashboard.jsx'
@@ -27,14 +27,18 @@ const STATUS = u => (u.active ? 'Active' : 'Disabled')
 const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
 
 // Change an existing account. New accounts go through the AddUser steps.
-function UserForm({ user, onClose, onSaved }) {
-  const [f, setF] = useState({ full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
+function UserForm({ user, users, onClose, onSaved }) {
+  const [f, setF] = useState({ username: user.username, full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
   const save = async e => {
-    e.preventDefault(); setErr(''); setBusy(true)
+    e.preventDefault(); setErr('')
+    const name = f.username.trim()
+    if (!name) return setErr('Enter a username.')
+    if (users.some(x => x.id !== user.id && x.username.toLowerCase() === name.toLowerCase())) return setErr('That username is already taken.')
+    setBusy(true)
     try {
-      await put(`/api/admin/users/${user.id}`, { full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
+      await put(`/api/admin/users/${user.id}`, { username: name, full_name: f.full_name, email: f.email, role: f.role, active: f.active, ...(f.password ? { password: f.password } : {}) })
       onSaved('Account updated')
     } catch (x) { setErr(x.message); setBusy(false) }
   }
@@ -42,8 +46,8 @@ function UserForm({ user, onClose, onSaved }) {
     <div className="modalback" onClick={onClose} onContextMenu={e => e.stopPropagation()}>
       <form className="modal" onClick={e => e.stopPropagation()} onSubmit={save} autoComplete="off">
         <h2>Edit account</h2>
-        <label>Username<input value={user.username} disabled /></label>
-        <label>Full name<input value={f.full_name} onChange={set('full_name')} autoFocus /></label>
+        <label>Username<input value={f.username} onChange={set('username')} autoFocus /></label>
+        <label>Full name<input value={f.full_name} onChange={set('full_name')} /></label>
         <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
         <div className="two">
           <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -58,10 +62,30 @@ function UserForm({ user, onClose, onSaved }) {
   )
 }
 
+// A small menu that opens where the mouse was clicked. It closes on any click outside, on Escape, and when the page moves.
+function PopMenu({ at, items, close }) {
+  const ref = useRef(null), [pos, setPos] = useState(at)
+  useLayoutEffect(() => {
+    const r = ref.current.getBoundingClientRect()
+    setPos({ x: Math.max(4, Math.min(at.x, innerWidth - r.width - 4)), y: Math.max(4, Math.min(at.y, innerHeight - r.height - 4)) })
+  }, [at])
+  useEffect(() => {
+    const key = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close() } }   // closes the menu only, not the admin dashboard
+    addEventListener('keydown', key, true); addEventListener('resize', close); addEventListener('blur', close); document.addEventListener('scroll', close, true)
+    return () => { removeEventListener('keydown', key, true); removeEventListener('resize', close); removeEventListener('blur', close); document.removeEventListener('scroll', close, true) }
+  }, [close])
+  return createPortal(<>
+    <div className="ctxback" onMouseDown={close} onContextMenu={e => { e.preventDefault(); e.stopPropagation(); close() }} />
+    <div className="ctx popmenu" ref={ref} role="menu" style={{ left: pos.x, top: pos.y }} onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}>
+      {items.map((it, i) => it === '-' ? <hr key={i} /> : <button key={i} role="menuitem" disabled={it.off} className={it.danger ? 'danger' : ''} onClick={() => { close(); it.run() }}>{it.label}</button>)}
+    </div>
+  </>, document.body)
+}
+
 export function UsersTab() {
   const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
   const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
-  const [picked, setPicked] = useState(new Set())
+  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null)
   const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
   useEffect(() => { load() }, [])
   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
@@ -81,8 +105,24 @@ export function UsersTab() {
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.map(r => r.map(cell).join(',')).join('\r\n')], { type: 'text/csv' })); a.download = 'accounts.csv'; a.click(); URL.revokeObjectURL(a.href)
   }
+  const copy = text => navigator.clipboard?.writeText(text).then(() => setMsg('Copied'), () => setMsg('Could not copy')) ?? setMsg('Could not copy')
+  const rowMenu = (e, u) => {   // right-click on a person; if they are one of several selected rows the action covers all of them
+    e.preventDefault(); e.stopPropagation()
+    const list = chosen.length > 1 && chosen.some(x => x.id === u.id) ? chosen : [u], many = list.length > 1, sfx = many ? ` (${list.length} selected)` : ''
+    setMenu({ x: e.clientX, y: e.clientY, items: [
+      ...(u.role === 'user' && !many ? [{ label: 'Open dashboard', run: () => setViewing(u.id) }] : []),
+      ...(!many ? [{ label: 'Edit account', run: () => setForm(u) }, { label: 'Copy username', run: () => copy(u.username) }, '-'] : []),
+      list.every(x => x.active) ? { label: `Disable${sfx}`, run: () => setActive(list, false) } : { label: `Enable${sfx}`, run: () => setActive(list, true) },
+      '-', { label: `Delete${sfx}`, danger: true, run: () => remove(list) }] })
+  }
+  const areaMenu = e => {   // right-click anywhere else on this page
+    if (e.target.closest('input, select, textarea')) return e.stopPropagation()   // keep the browser's own copy and paste menu
+    e.preventDefault(); e.stopPropagation()
+    setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Add user', run: () => setForm(null) }, { label: 'Export to CSV', off: !shown.length, run: exportCsv }, { label: 'Refresh', run: load },
+      ...(picked.size ? ['-', { label: 'Clear selection', run: () => setPicked(new Set()) }] : [])] })
+  }
   return (
-    <div className="users">
+    <div className="users" onContextMenu={areaMenu}>
       <div className="utools">
         <label className="search"><Ico n="search" /><input placeholder="Search" value={q} onChange={e => setQ(e.target.value)} /></label>
         <label className="chip"><Ico n="role" /><select value={roleF} onChange={e => setRoleF(e.target.value)}><option value="">Role</option>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
@@ -102,6 +142,7 @@ export function UsersTab() {
           {shown.map(u => (
             <tr key={u.id} className={`${u.active ? '' : 'off'} ${u.role === 'user' ? 'openable' : ''}`}
               title={u.role === 'user' ? "Double-click to open this person's dashboard" : undefined}
+              onContextMenu={e => rowMenu(e, u)}
               onDoubleClick={e => u.role === 'user' && !e.target.closest('button, select, input') && setViewing(u.id)}>
               <td className="chk"><input type="checkbox" checked={picked.has(u.id)} onChange={() => toggle(u.id)} aria-label={`Select ${u.username}`} /></td>
               <td><span className="who"><span className="ava">{(u.full_name || u.username)[0].toUpperCase()}</span>{u.full_name || u.username}</span></td>
@@ -118,9 +159,10 @@ export function UsersTab() {
         </tbody></table>
         {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
       </div>
-      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account.</p>
+      <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account. Right-click a row for more actions.</p>
       {form === null && <AddUser users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
-      {form && <UserForm user={form} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {form && <UserForm user={form} users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {menu && <PopMenu at={menu} items={menu.items} close={() => setMenu(null)} />}
       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
     </div>
   )
@@ -240,8 +282,6 @@ export function SeatsTab() {
             <select value={seat.cam ?? ''} onChange={e => change({ cam: e.target.value ? Number(e.target.value) : null })}>
               <option value="">None (nothing is recorded)</option>{Array.from({ length: cams }, (_, i) => <option key={i + 1} value={i + 1}>Channel {i + 1}</option>)}
             </select></div>
-          <div className="field">Workstation tag address (Bluetooth)
-            <input key={`${seat.id}-${seat.tag_mac}`} defaultValue={seat.tag_mac ?? ''} placeholder="C4:7F:51:02:04:08" onBlur={e => e.target.value.trim().toUpperCase() !== (seat.tag_mac ?? '') && change({ tag_mac: e.target.value })} onKeyDown={e => e.key === 'Enter' && e.target.blur()} /></div>
           <p className="note">The person in this seat gets their personal dashboard from this camera (open it with a double-click on their row in Users). Each channel can belong to one seat only.</p>
           <Msg text={msg} />
           <p className="note">Click a seat on the plan to select it. Only accounts with the User role can be seated, and each person has one seat; seating them somewhere else moves them.</p>

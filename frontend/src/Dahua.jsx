@@ -49,7 +49,7 @@ export function MainMenu({ section, setSection, back, logout }) {
       <header>
         <button className="burger" onClick={toggle} aria-label={slim ? 'Show the menu names' : 'Hide the menu names'} aria-pressed={slim}><i /><i /><i /></button>
         <strong>Admin Dashboard</strong>
-        <span className="hint">Right-click = back to live</span>
+        <span className="hint">Esc = back to live</span>
         <button onClick={back}>‹ Live</button>
         <button onClick={logout}>Log out</button>
       </header>

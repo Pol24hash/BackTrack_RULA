@@ -7,7 +7,6 @@ from app.auth import ROLES, check_new_password, check_username, db, hash_pw, req
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])   # every route here needs an admin login
 TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
-MAC = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
 class Plan(BaseModel):
     days: list[str]              # the dates to monitor, YYYY-MM-DD
@@ -26,6 +25,7 @@ class NewUser(BaseModel):
     schedule: Plan | None = None # the monitoring dates and times (User role only)
 
 class UserChange(BaseModel):
+    username: str | None = None
     full_name: str | None = None
     email: str | None = None
     role: str | None = None
@@ -45,7 +45,6 @@ class SeatChange(BaseModel):
     available: bool | None = None
     user_id: int | None = None   # send null to empty the seat; leave out to keep it
     cam: int | None = None       # the camera channel that watches this seat; null = none
-    tag_mac: str | None = None   # Bluetooth address of the workstation tag, like C4:7F:51:02:04:08; null or empty = none
 
 def check_times(start, end, bs, be):
     if not TIME.match(start or "") or not TIME.match(end or ""):
@@ -141,11 +140,17 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
             raise HTTPException(400, "There must be at least one active administrator")
         if b.password is not None:
             check_new_password(b.password)
+        name = u["username"]
+        if b.username is not None and b.username.strip() != name:
+            name = b.username.strip()
+            check_username(name)
+            if c.execute("SELECT 1 FROM users WHERE username=? AND id<>?", (name, uid)).fetchone():   # the column ignores upper/lower case
+                raise HTTPException(409, "That username is already taken")
         if role != "user" or not active:
             c.execute("UPDATE seats SET user_id=NULL WHERE user_id=?", (uid,))     # only active 'user' accounts sit
             c.execute("DELETE FROM schedules WHERE user_id=?", (uid,))
-        c.execute("UPDATE users SET full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
-                  ((b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
+        c.execute("UPDATE users SET username=?, full_name=?, email=?, role=?, active=?, pw=? WHERE id=?",
+                  (name, (b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
                    clean_email(b.email) if b.email is not None else u["email"], role, active,
                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
     return {"ok": True}
@@ -201,7 +206,7 @@ def delete_slot(sid: int):
 @router.get("/seats")
 def seats():
     with db() as c:
-        return [dict(r) for r in c.execute("""SELECT s.id, s.code, s.available, s.user_id, s.cam, s.tag_mac, u.username, u.full_name
+        return [dict(r) for r in c.execute("""SELECT s.id, s.code, s.available, s.user_id, s.cam, u.username, u.full_name
             FROM seats s LEFT JOIN users u ON u.id = s.user_id ORDER BY s.id""")]
 
 @router.put("/seats/{sid}")
@@ -224,7 +229,7 @@ def change_seat(sid: int, b: SeatChange):
                 if s["user_id"] is not None:
                     raise HTTPException(409, "Someone is already in this seat. Remove them first.")
                 c.execute("UPDATE seats SET user_id=NULL WHERE user_id=?", (user_id,))   # moving from another seat
-        cam, tag = s["cam"], s["tag_mac"]
+        cam = s["cam"]
         if "cam" in b.model_fields_set:
             cam = b.cam
             if cam is not None:
@@ -232,11 +237,7 @@ def change_seat(sid: int, b: SeatChange):
                     raise HTTPException(400, f"There is no camera channel {cam}")
                 if c.execute("SELECT 1 FROM seats WHERE cam=? AND id<>?", (cam, sid)).fetchone():
                     raise HTTPException(409, f"Another seat already uses camera channel {cam}")
-        if "tag_mac" in b.model_fields_set:
-            tag = (b.tag_mac or "").strip().upper().replace("-", ":") or None
-            if tag and not MAC.match(tag):
-                raise HTTPException(400, "The tag address must look like C4:7F:51:02:04:08")
-        c.execute("UPDATE seats SET available=?, user_id=?, cam=?, tag_mac=? WHERE id=?", (available, user_id, cam, tag, sid))
+        c.execute("UPDATE seats SET available=?, user_id=?, cam=? WHERE id=?", (available, user_id, cam, sid))
     return {"ok": True}
 
 @router.get("/seats/{sid}/preview")

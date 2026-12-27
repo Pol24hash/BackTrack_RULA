@@ -25,6 +25,7 @@ STATIC_MINUTES = 10    # same posture this long adds +1 muscle use
 
 # Personal dashboard history (see history.py)
 POSTURE_DEBOUNCE = 3   # seconds a new posture must last before it counts as a change
+SESSION_GAP = 900      # seconds without a reading that end a session in the session log (a break or leaving the seat)
 POSTURE_GAP = 15       # seconds without a reading that end the current posture period
 LIVE_SECONDS = 10      # a reading newer than this is shown as "right now"
 SNAPSHOT_AFTER = 10    # a bad posture that lasts this many seconds gets one saved picture

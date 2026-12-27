@@ -14,7 +14,7 @@ EPOCH = datetime.date(1970, 1, 1)
 def seated(uid: int):
     with db() as c:
         u = c.execute("SELECT id, username, full_name, role FROM users WHERE id=?", (uid,)).fetchone()
-        s = c.execute("SELECT id, code, cam, tag_mac FROM seats WHERE user_id=?", (uid,)).fetchone() if u else None
+        s = c.execute("SELECT id, code, cam FROM seats WHERE user_id=?", (uid,)).fetchone() if u else None
     if not u:
         raise HTTPException(404, "No such account")
     if u["role"] != "user":
@@ -46,7 +46,7 @@ def dashboard(since: int, until: int, who=Depends(seated)):
     return dict(name=u["full_name"] or u["username"], now=round(now), live=live,
                 current=dict(posture=last["posture"], since=round(last["started"])) if live else None,
                 last_seen=round(last["ended"]) if last else None, monitoring=mon,
-                seat=dict(id=seat["id"], code=seat["code"], tag_name=f"BackTrack Tag {seat['code']}", tag_mac=seat["tag_mac"]),
+                seat=dict(id=seat["id"], code=seat["code"]),
                 segments=segs, summary=summary(segs))
 
 @router.get("/reports")
@@ -59,7 +59,7 @@ def reports(since: int, offset: int = 0, who=Depends(seated)):
         rows = c.execute("SELECT posture, started, ended, snapshot FROM posture_log WHERE user_id=? AND ended>? ORDER BY started",
                          (u["id"], since)).fetchall()
     days = {}
-    day = lambda d: days.setdefault(d, dict(observed=0.0, upright=0.0, changes=0, snapshots=0))
+    day = lambda d: days.setdefault(d, dict(observed=0.0, upright=0.0, changes=0, snapshots=0, mix={}))
     for r in rows:
         t = max(r["started"], since)
         first = day(int((t + offset) // 86400))
@@ -69,11 +69,34 @@ def reports(since: int, offset: int = 0, who=Depends(seated)):
             d = int((t + offset) // 86400)
             e = min(r["ended"], (d + 1) * 86400 - offset)
             day(d)["observed"] += e - t
+            day(d)["mix"][r["posture"]] = day(d)["mix"].get(r["posture"], 0) + (e - t)
             if r["posture"] == GOOD:
                 day(d)["upright"] += e - t
             t = e
     return [dict(day=(EPOCH + datetime.timedelta(days=d)).isoformat(), observed=round(v["observed"]), upright=round(v["upright"]),
-                 changes=v["changes"], snapshots=v["snapshots"]) for d, v in sorted(days.items())]
+                 changes=v["changes"], snapshots=v["snapshots"],
+                 mix={k: round(x) for k, x in v["mix"].items()}) for d, v in sorted(days.items())]
+
+@router.get("/sessions")
+def sessions(since: int, who=Depends(seated)):
+    """The posture history grouped into sessions, newest first. A session is one stretch of observation:
+    a gap of more than SESSION_GAP seconds without a reading (a break, lunch, leaving) starts a new one."""
+    u, seat = who
+    since = max(since, int(time.time()) - 90 * 86400)
+    with db() as c:
+        rows = c.execute("SELECT id, posture, started, ended, snapshot FROM posture_log WHERE user_id=? AND ended>? ORDER BY started",
+                         (u["id"], since)).fetchall()
+    out = []
+    for r in rows:
+        seg = dict(id=r["id"], posture=r["posture"], start=round(r["started"]), end=round(r["ended"]), snapshot=r["snapshot"] is not None)
+        if not out or r["started"] - out[-1]["end"] > config.SESSION_GAP:
+            out.append(dict(start=seg["start"], end=seg["end"], segments=[]))
+        out[-1]["segments"].append(seg)
+        out[-1]["end"] = seg["end"]
+    for i, s in enumerate(out):
+        s.update(id=i, **summary(s["segments"]))
+        s["start"], s["end"] = s["segments"][0]["start"], s["segments"][-1]["end"]
+    return dict(seat=dict(id=seat["id"], code=seat["code"]), sessions=out[::-1][:200])
 
 @router.get("/schedule")
 def schedule(who=Depends(seated)):

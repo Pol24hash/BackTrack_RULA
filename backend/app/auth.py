@@ -35,7 +35,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS schedules(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             weekday INTEGER NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS seats(id INTEGER PRIMARY KEY, code TEXT NOT NULL, available INTEGER NOT NULL,
-            user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL, cam INTEGER, tag_mac TEXT);
+            user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL, cam INTEGER);
         CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
         CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
@@ -46,7 +46,7 @@ def init_db():
         if "email" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:   # accounts made before the email column
             c.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
         have = {r["name"] for r in c.execute("PRAGMA table_info(seats)")}
-        for col, kind in (("cam", "INTEGER"), ("tag_mac", "TEXT")):   # databases made before the personal dashboard existed
+        for col, kind in (("cam", "INTEGER"),):   # databases made before the personal dashboard existed
             if col not in have:
                 c.execute(f"ALTER TABLE seats ADD COLUMN {col} {kind}")
         if not c.execute("SELECT 1 FROM seats").fetchone():
