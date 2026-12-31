@@ -236,7 +236,7 @@ class Session:
                                self.body_hold.update(result["b"]))
 
         if self.viewer:   # view-only pages feed the personal dashboards; admin pages (calibrating, recording) never do
-            history.record(self.cam, label, frame)
+            history.record(self.cam, label, frame, points, result["final"] if result else None)
         return dict(size=[frame.shape[1], frame.shape[0]], points=points,
                     hands={k: v.round(1).tolist() for k, v in hands.items()},
                     posture=label, confidence=confidence, rula=result,

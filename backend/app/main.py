@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSoc
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from fastapi.concurrency import run_in_threadpool
-from app import admin, auth, config, dvr, fuse, station
+from app import admin, auth, cloud, config, dvr, fuse, station
 from app.camera import Camera
 from app.engine import Models, Session
 from app.trainer import train
@@ -19,6 +19,7 @@ async def lifespan(app):
     global models
     models = Models()  # downloads the model files on first start
     auth.init_db()
+    cloud.start()   # uploads to Supabase when SUPABASE_URL and SUPABASE_SECRET_KEY are set
     cameras[:] = [Camera(url) for url in config.CAMERA_URLS]
     yield
 

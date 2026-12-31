@@ -1,0 +1,940 @@
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..97d650d
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,12 @@
++# Copy this file to ".env" (same folder as docker-compose.yml) and fill it in. ".env" is never committed to git.
++
++# Time zone used for monitoring schedules
++TZ=Asia/Manila
++
++# Supabase project (Project Settings > API). Leave both empty to run without the cloud copy.
++SUPABASE_URL=
++# The SECRET key (sb_secret_...) or the legacy "service_role" key. It must stay on this computer: never put it in the PWA.
++SUPABASE_SECRET_KEY=
++
++# Snapshot pictures older than this many days are deleted from Supabase
++SNAPSHOT_KEEP_DAYS=90
+diff --git a/backend/app/admin.py b/backend/app/admin.py
+index 1854e03..cee7a1e 100644
+--- a/backend/app/admin.py
++++ b/backend/app/admin.py
+@@ -2,7 +2,7 @@
+ import datetime, re, time
+ from fastapi import APIRouter, Depends, HTTPException
+ from pydantic import BaseModel
+-from app import config, history, monitor
++from app import cloud, config, history, monitor
+ from app.auth import ROLES, check_new_password, check_username, db, hash_pw, require_admin
+ 
+ router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])   # every route here needs an admin login
+@@ -91,9 +91,19 @@ def other_admins(c, uid):
+ @router.get("/users")
+ def users():
+     with db() as c:
+-        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, s.id AS seat_id, s.code AS seat_code
++        return [{**dict(r), "cloud": bool(r["cloud"])} for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, u.cloud_id IS NOT NULL AS cloud,
++            s.id AS seat_id, s.code AS seat_code
+             FROM users u LEFT JOIN seats s ON s.user_id = u.id ORDER BY u.role, u.username""")]
+ 
++@router.get("/cloud")
++def cloud_status():
++    return cloud.status()
++
++@router.post("/cloud/sync")
++def cloud_sync():
++    cloud.WAKE.set()
++    return {"ok": True}
++
+ @router.post("/users")
+ def add_user(b: NewUser):
+     """Creates the account and, for a User, also puts them on the chosen seat and adds their monitoring dates, all or nothing."""
+@@ -122,6 +132,7 @@ def add_user(b: NewUser):
+             c.execute("UPDATE seats SET user_id=? WHERE id=?", (uid, b.seat_id))
+         if plan:
+             add_plan(c, uid, *plan)
++    cloud.sync_user(uid, b.password)   # also uploads the seat and the schedule once the account exists there
+     return {"ok": True, "id": uid}
+ 
+ @router.put("/users/{uid}")
+@@ -153,6 +164,8 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
+                   (name, (b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
+                    clean_email(b.email) if b.email is not None else u["email"], role, active,
+                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
++    cloud.sync_user(uid, b.password, temp=uid != me["id"])   # people set their own password only for themselves
++    cloud.sync_seats(); cloud.sync_schedules(uid)
+     return {"ok": True}
+ 
+ @router.delete("/users/{uid}")
+@@ -167,6 +180,8 @@ def delete_user(uid: int, me=Depends(require_admin)):
+             raise HTTPException(400, "There must be at least one active administrator")
+         history.forget_user(c, uid)   # their saved pictures go too
+         c.execute("DELETE FROM users WHERE id=?", (uid,))
++    cloud.forget_user(u["cloud_id"])
++    cloud.sync_seats()
+     return {"ok": True}
+ 
+ @router.get("/schedules")
+@@ -195,12 +210,16 @@ def add_slot(b: NewSlot):
+                 raise HTTPException(409, "This overlaps another schedule of the same person")
+             c.execute("INSERT INTO schedules(user_id, weekday, start_time, end_time, break_start, break_end) VALUES(?,?,?,?,?,?)",
+                       (b.user_id, b.weekday, b.start, b.end, bs, be))
++    cloud.sync_schedules(b.user_id)
+     return {"ok": True}
+ 
+ @router.delete("/schedules/{sid}")
+ def delete_slot(sid: int):
+     with db() as c:
++        r = c.execute("SELECT user_id FROM schedules WHERE id=?", (sid,)).fetchone()
+         c.execute("DELETE FROM schedules WHERE id=?", (sid,))
++    if r:
++        cloud.sync_schedules(r["user_id"])
+     return {"ok": True}
+ 
+ @router.get("/seats")
+@@ -238,6 +257,7 @@ def change_seat(sid: int, b: SeatChange):
+                 if c.execute("SELECT 1 FROM seats WHERE cam=? AND id<>?", (cam, sid)).fetchone():
+                     raise HTTPException(409, f"Another seat already uses camera channel {cam}")
+         c.execute("UPDATE seats SET available=?, user_id=?, cam=? WHERE id=?", (available, user_id, cam, sid))
++    cloud.sync_seats()
+     return {"ok": True}
+ 
+ @router.get("/seats/{sid}/preview")
+diff --git a/backend/app/auth.py b/backend/app/auth.py
+index 8754b91..0c6815e 100644
+--- a/backend/app/auth.py
++++ b/backend/app/auth.py
+@@ -38,7 +38,16 @@ def init_db():
+             user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL, cam INTEGER);
+         CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
+-        CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
++        CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);
++        CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
++            created REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT, UNIQUE(kind, key));
++        CREATE TABLE IF NOT EXISTS cloud_state(key TEXT PRIMARY KEY, value TEXT);""")
++        for col, typ in (("rula_sum", "REAL NOT NULL DEFAULT 0"), ("rula_n", "INTEGER NOT NULL DEFAULT 0"), ("rula_max", "INTEGER"),
++                         ("keypoints", "TEXT"), ("snap_at", "REAL"), ("synced", "INTEGER NOT NULL DEFAULT 0"), ("snap_synced", "INTEGER NOT NULL DEFAULT 0")):
++            if col not in {r["name"] for r in c.execute("PRAGMA table_info(posture_log)")}:   # added for the RULA score, keypoints and the cloud copy
++                c.execute(f"ALTER TABLE posture_log ADD COLUMN {col} {typ}")
++        if "cloud_id" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:   # the account's id in Supabase
++            c.execute("ALTER TABLE users ADD COLUMN cloud_id TEXT")
+         have = {r["name"] for r in c.execute("PRAGMA table_info(schedules)")}
+         for col in ("day", "break_start", "break_end"):   # dated schedules with a break; old rows keep day = NULL and repeat weekly
+             if col not in have:
+@@ -124,6 +133,8 @@ def setup(b: Setup, response: Response):
+             raise HTTPException(409, "An account already exists")
+         uid = c.execute("INSERT INTO users(username, full_name, role, pw) VALUES(?,?,?,?)",
+                         (b.username, b.full_name.strip()[:80], "admin", hash_pw(b.password))).lastrowid
++    from app import cloud   # imported here because cloud.py needs this module
++    cloud.sync_user(uid, b.password, temp=False)   # the first admin chose this password themselves
+     start_session(response, uid)
+     return {"ok": True}
+ 
+diff --git a/backend/app/cloud.py b/backend/app/cloud.py
+new file mode 100644
+index 0000000..254b800
+--- /dev/null
++++ b/backend/app/cloud.py
+@@ -0,0 +1,305 @@
++"""The cloud copy: accounts, seats, schedules, posture logs and snapshots are uploaded to Supabase so the PWA can show them.
++
++The Hub stays the boss. Everything works without internet (or without Supabase at all); this module only copies:
++ - account, seat and schedule changes wait in the `outbox` table until they are uploaded, oldest first,
++ - posture periods and snapshot pictures carry a `synced` flag and are swept up every CLOUD_EVERY seconds,
++ - the per-day totals are recomputed from the local log, so they are right even after a restart or a long outage.
++Only this computer writes to Supabase, with the secret key. The PWA can only read, and only its own rows (see supabase/setup.sql)."""
++import datetime, json, os, secrets, threading, time, urllib.error, urllib.parse, urllib.request
++from app import config, history, monitor
++from app.auth import db
++
++WAKE = threading.Event()
++STATE = dict(online=None, last_ok=None, last_error="")
++BAN = "876000h"   # about 100 years: how a disabled account is kept from logging in to the PWA
++
++class CloudError(Exception):
++    def __init__(self, msg, status=0):
++        super().__init__(msg)
++        self.status = status   # 0 means no connection
++
++def enabled():
++    return bool(config.SUPABASE_URL and config.SUPABASE_KEY)
++
++def login_email(username):
++    return f"{username.lower()}@{config.LOGIN_DOMAIN}"
++
++def _call(method, path, body=None, *, raw=None, ctype="application/json", headers=None, timeout=20):
++    key = config.SUPABASE_KEY
++    h = {"apikey": key, **({"Authorization": f"Bearer {key}"} if key.count(".") == 2 else {}), **(headers or {})}   # new sb_secret_ keys are not JWTs
++    data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
++    if data is not None:
++        h["Content-Type"] = ctype
++    req = urllib.request.Request(config.SUPABASE_URL + path, data=data, method=method, headers=h)
++    try:
++        with urllib.request.urlopen(req, timeout=timeout) as r:
++            text = r.read().decode("utf-8", "replace")
++    except urllib.error.HTTPError as e:
++        raise CloudError(e.read().decode("utf-8", "replace")[:300], e.code) from None
++    except (urllib.error.URLError, OSError, TimeoutError) as e:
++        raise CloudError(f"no connection: {e}", 0) from None
++    return json.loads(text) if text.strip() else None
++
++def _upsert(table, rows, conflict):
++    if rows:
++        _call("POST", f"/rest/v1/{table}?on_conflict={conflict}", rows, headers={"Prefer": "resolution=merge-duplicates,return=minimal"})
++
++def _state(c, key, default=None):
++    r = c.execute("SELECT value FROM cloud_state WHERE key=?", (key,)).fetchone()
++    return r["value"] if r else default
++
++def _set_state(c, key, value):
++    c.execute("INSERT INTO cloud_state(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
++
++def _hub_key(c, rid):
++    """Row ids restart if this computer's database is ever reset, so every uploaded row is named with a random id of this Hub."""
++    uid = _state(c, "hub_uid")
++    if not uid:
++        uid = secrets.token_hex(4)
++        _set_state(c, "hub_uid", uid)
++        c.commit()   # saved before anything else writes from another connection
++    return f"{uid}-{rid}"
++
++def _utc(ts):
++    return datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).isoformat().replace("+00:00", "Z")
++
++def _day(ts):
++    return monitor.local(ts).date().isoformat()
++
++# ---------------------------------------------------------------- the queue
++
++def queue(kind, key, payload=None):
++    """Remember that something changed. Never raises: a problem with the cloud must not break the dashboard."""
++    if not enabled():
++        return
++    try:
++        with db() as c:
++            old = c.execute("SELECT payload FROM outbox WHERE kind=? AND key=?", (kind, str(key))).fetchone()
++            merged = {**(json.loads(old["payload"]) if old else {}), **(payload or {})}   # a password waiting to be uploaded is not lost by a later edit
++            c.execute("""INSERT INTO outbox(kind, key, payload, created) VALUES(?,?,?,?)
++                         ON CONFLICT(kind, key) DO UPDATE SET payload=excluded.payload, tries=0""", (kind, str(key), json.dumps(merged), time.time()))
++        WAKE.set()
++    except Exception as e:
++        print("cloud queue failed:", repr(e), flush=True)
++
++def sync_user(uid, password=None, temp=True):
++    """An account was created or changed. `password` is only given when someone typed a new one; temp = the person must change it at first login."""
++    queue("user", uid, {**({"password": password, "temp": temp} if password else {})})
++
++def sync_seats():
++    queue("seats", "all")
++
++def sync_schedules(uid):
++    queue("schedules", uid)
++
++def forget_user(cloud_id):
++    if cloud_id:
++        queue("user_delete", cloud_id)
++
++# ---------------------------------------------------------------- one kind of change at a time
++
++def _user(c, uid, p):
++    u = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
++    if not u:
++        return
++    pw, cid = p.get("password"), u["cloud_id"]
++    attrs = dict(email=login_email(u["username"]), ban_duration="none" if u["active"] else BAN, user_metadata={"username": u["username"]})
++    if pw:
++        attrs["password"] = pw
++    if cid:
++        try:
++            _call("PUT", f"/auth/v1/admin/users/{cid}", attrs)
++        except CloudError as e:
++            if e.status != 404:
++                raise
++            cid = None   # it was deleted in the Supabase dashboard
++            c.execute("UPDATE users SET cloud_id=NULL WHERE id=?", (uid,))
++    if not cid:
++        if not pw:
++            return   # nothing to log in with yet: the admin has to set a password once (Edit account)
++        try:
++            cid = _call("POST", "/auth/v1/admin/users", {**attrs, "email_confirm": True})["id"]
++        except CloudError as e:
++            if e.status not in (409, 422):
++                raise
++            found = _call("GET", f"/rest/v1/profiles?username=eq.{urllib.parse.quote(u['username'])}&select=id")   # it exists from an earlier Hub
++            if not found:
++                raise
++            cid = found[0]["id"]
++            _call("PUT", f"/auth/v1/admin/users/{cid}", attrs)
++        c.execute("UPDATE users SET cloud_id=? WHERE id=?", (cid, uid))
++    prof = dict(id=cid, hub_user_id=uid, username=u["username"], full_name=u["full_name"], email=u["email"] or None, role=u["role"], active=bool(u["active"]))
++    if pw:
++        prof["must_change_password"] = bool(p.get("temp", True))
++    _upsert("profiles", [prof], "id")
++    c.commit()
++    queue("seats", "all"); queue("schedules", uid)
++
++def _user_delete(c, cid, p):
++    for _ in range(100):   # their pictures first: deleting the account removes the rows, not the files
++        rows = _call("GET", f"/rest/v1/snapshots?user_id=eq.{cid}&select=id,path&limit=100") or []
++        if not rows:
++            break
++        _call("DELETE", "/storage/v1/object/snapshots", {"prefixes": [r["path"] for r in rows]})
++        _call("DELETE", f"/rest/v1/snapshots?id=in.({','.join(str(r['id']) for r in rows)})")
++    try:
++        _call("DELETE", f"/auth/v1/admin/users/{cid}")   # the profile, seats, schedules and logs go with it
++    except CloudError as e:
++        if e.status != 404:
++            raise
++    queue("seats", "all")
++
++def _seats(c, key, p):
++    rows = [dict(id=s["id"], code=s["code"], cam=s["cam"], available=bool(s["available"]), user_id=s["cloud_id"])
++            for s in c.execute("SELECT s.id, s.code, s.cam, s.available, u.cloud_id FROM seats s LEFT JOIN users u ON u.id = s.user_id")]
++    _upsert("seats", rows, "id")
++
++def _schedules(c, uid, p):
++    u = c.execute("SELECT cloud_id FROM users WHERE id=?", (uid,)).fetchone()
++    if not u or not u["cloud_id"]:
++        return
++    cid = u["cloud_id"]
++    rows = [dict(user_id=cid, day=r["day"], weekday=r["weekday"], start_time=r["start_time"], end_time=r["end_time"],
++                 break_start=r["break_start"], break_end=r["break_end"])
++            for r in c.execute("SELECT * FROM schedules WHERE user_id=? ORDER BY COALESCE(day, '9999'), start_time", (uid,))]
++    _call("DELETE", f"/rest/v1/schedules?user_id=eq.{cid}")
++    if rows:
++        _call("POST", "/rest/v1/schedules", rows, headers={"Prefer": "return=minimal"})
++
++def _open_ids():
++    with history.LOCK:
++        return {cur["id"] for cur in history.OPEN.values()}
++
++def _day_totals(c, key, p):
++    """The minutes of each posture on one day, worked out again from the local log."""
++    uid, day = key.split("|")
++    u = c.execute("SELECT cloud_id FROM users WHERE id=?", (uid,)).fetchone()
++    if not u or not u["cloud_id"]:
++        return
++    d0 = datetime.date.fromisoformat(day)
++    zone = monitor.ZONE
++    lo = datetime.datetime(d0.year, d0.month, d0.day, tzinfo=zone).timestamp()
++    hi = datetime.datetime.combine(d0 + datetime.timedelta(days=1), datetime.time(), tzinfo=zone).timestamp()
++    secs, changes, snaps, rs, rn, rmax = {}, 0, 0, 0.0, 0, None
++    skip = _open_ids()
++    for r in c.execute("SELECT * FROM posture_log WHERE user_id=? AND ended>? AND started<? AND ended>started", (uid, lo, hi)):
++        if r["id"] in skip:
++            continue
++        secs[r["posture"]] = secs.get(r["posture"], 0) + min(r["ended"], hi) - max(r["started"], lo)
++        if lo <= r["started"] < hi:   # a period belongs to the day it began on for the count, the RULA average and the pictures
++            changes += 1; snaps += r["snapshot"] is not None; rs += r["rula_sum"]; rn += r["rula_n"]
++            if r["rula_max"]:
++                rmax = max(rmax or 0, r["rula_max"])
++    cid = u["cloud_id"]
++    _upsert("daily_posture", [dict(user_id=cid, day=day, posture=k, seconds=round(v)) for k, v in secs.items()], "user_id,day,posture")
++    if secs:
++        total = sum(secs.values())
++        _upsert("daily_summary", [dict(user_id=cid, day=day, observed_seconds=round(total), upright_seconds=round(secs.get(history.GOOD, 0)),
++                                       rula_avg=round(rs / rn, 1) if rn else None, rula_max=rmax, changes=changes, snapshots=snaps)], "user_id,day")
++
++HANDLERS = {"user": _user, "user_delete": _user_delete, "seats": _seats, "schedules": _schedules, "day": _day_totals}
++
++def _outbox(c):
++    for r in c.execute("SELECT * FROM outbox ORDER BY id LIMIT 100").fetchall():
++        try:
++            HANDLERS[r["kind"]](c, r["key"], json.loads(r["payload"]))
++            c.execute("DELETE FROM outbox WHERE id=?", (r["id"],))
++        except CloudError as e:
++            c.execute("UPDATE outbox SET tries=tries+1, last_error=? WHERE id=?", (f"{e.status}: {e}"[:300], r["id"]))
++            c.commit()
++            if e.status == 0 or e.status >= 500 or e.status in (401, 403):
++                raise   # offline or a wrong key: stop here and try again later
++            STATE["last_error"] = f"{r['kind']} {r['key']}: {e}"[:300]   # this one will not go through, carry on with the others
++        c.commit()
++
++# ---------------------------------------------------------------- the posture log and the pictures
++
++def _periods(c):
++    for _ in range(20):
++        rows = c.execute("""SELECT p.*, u.cloud_id FROM posture_log p JOIN users u ON u.id = p.user_id
++                            WHERE p.synced=0 AND u.cloud_id IS NOT NULL ORDER BY p.id LIMIT 200""").fetchall()
++        skip = _open_ids()
++        rows = [r for r in rows if r["id"] not in skip]
++        if not rows:
++            return
++        send = [r for r in rows if r["ended"] > r["started"]]   # a period that lasted no time says nothing
++        _upsert("posture_log", [dict(hub_key=_hub_key(c, r["id"]), user_id=r["cloud_id"], seat_id=r["seat_id"], posture=r["posture"],
++                                     started=_utc(r["started"]), ended=_utc(r["ended"]), day=_day(r["started"]),
++                                     rula_avg=round(r["rula_sum"] / r["rula_n"], 1) if r["rula_n"] else None, rula_max=r["rula_max"], samples=r["rula_n"])
++                                for r in send], "hub_key")
++        for r in send:   # the totals of every day this period touched
++            for d in {_day(r["started"]), _day(r["ended"])}:
++                queue("day", f"{r['user_id']}|{d}")
++        c.executemany("UPDATE posture_log SET synced=1 WHERE id=?", [(r["id"],) for r in rows])
++        c.commit()
++
++def _pictures(c):
++    for _ in range(20):
++        rows = c.execute("""SELECT p.*, u.cloud_id FROM posture_log p JOIN users u ON u.id = p.user_id
++                            WHERE p.snapshot IS NOT NULL AND p.snap_synced=0 AND p.synced=1 AND u.cloud_id IS NOT NULL ORDER BY p.id LIMIT 10""").fetchall()
++        if not rows:
++            return
++        for r in rows:
++            f = os.path.join(config.SNAPSHOT_DIR, r["snapshot"])
++            if os.path.exists(f):
++                at = r["snap_at"] or r["started"]
++                path = f"{r['cloud_id']}/{_day(at)}/{monitor.local(at).strftime('%H%M%S')}-{r['id']}.jpg"
++                with open(f, "rb") as fh:
++                    _call("POST", f"/storage/v1/object/snapshots/{urllib.parse.quote(path)}", raw=fh.read(), ctype="image/jpeg", headers={"x-upsert": "true"}, timeout=60)
++                kp = json.loads(r["keypoints"]) if r["keypoints"] else None
++                _upsert("snapshots", [dict(hub_key=_hub_key(c, r["id"]), user_id=r["cloud_id"], taken_at=_utc(at), day=_day(at), posture=r["posture"], path=path,
++                                           rula=kp.get("rula") if kp else None, keypoints=kp)], "hub_key")
++                queue("day", f"{r['user_id']}|{_day(r['started'])}")
++            c.execute("UPDATE posture_log SET snap_synced=1 WHERE id=?", (r["id"],))   # a picture that is gone locally is not waited for
++            c.commit()
++
++def _cleanup(c):
++    """Once a day: delete cloud pictures (and their rows) older than SNAPSHOT_KEEP_DAYS. The numbers and logs stay."""
++    if time.time() - float(_state(c, "cleaned", 0)) < 86400:
++        return
++    cut = urllib.parse.quote(_utc(time.time() - config.SNAPSHOT_KEEP_DAYS * 86400))
++    for _ in range(50):
++        rows = _call("GET", f"/rest/v1/snapshots?taken_at=lt.{cut}&select=id,path&limit=200") or []
++        if not rows:
++            break
++        _call("DELETE", "/storage/v1/object/snapshots", {"prefixes": [r["path"] for r in rows]})
++        _call("DELETE", f"/rest/v1/snapshots?id=in.({','.join(str(r['id']) for r in rows)})")
++    _set_state(c, "cleaned", time.time())
++    c.commit()
++
++# ---------------------------------------------------------------- running it
++
++def run_once():
++    """One round of uploads. Returns quietly when there is no internet; the next round tries again."""
++    if not enabled():
++        return
++    try:
++        with db() as c:
++            _outbox(c); _periods(c); _outbox(c); _pictures(c); _outbox(c); _cleanup(c)
++        STATE.update(online=True, last_ok=time.time(), last_error="")
++    except CloudError as e:
++        STATE.update(online=e.status != 0, last_error=("no connection" if e.status == 0 else f"{e.status}: {e}")[:300])
++    except Exception as e:
++        STATE.update(last_error=repr(e)[:300])
++        print("cloud sync failed:", repr(e), flush=True)
++
++def _loop():
++    while True:
++        WAKE.wait(config.CLOUD_EVERY)
++        WAKE.clear()
++        run_once()
++
++def start():
++    if not enabled():
++        print("Cloud copy is off (SUPABASE_URL / SUPABASE_SECRET_KEY are not set).", flush=True)
++        return
++    threading.Thread(target=_loop, name="cloud", daemon=True).start()
++    WAKE.set()
++
++def status():
++    with db() as c:
++        waiting = c.execute("SELECT COUNT(*) FROM outbox").fetchone()[0]
++        waiting += c.execute("SELECT COUNT(*) FROM posture_log p JOIN users u ON u.id=p.user_id WHERE p.synced=0 AND u.cloud_id IS NOT NULL AND p.ended>p.started").fetchone()[0]
++        waiting += c.execute("SELECT COUNT(*) FROM posture_log p JOIN users u ON u.id=p.user_id WHERE p.snapshot IS NOT NULL AND p.snap_synced=0 AND u.cloud_id IS NOT NULL").fetchone()[0]
++        unlinked = c.execute("SELECT COUNT(*) FROM users WHERE cloud_id IS NULL").fetchone()[0]
++    return dict(enabled=enabled(), online=STATE["online"], waiting=waiting, unlinked=unlinked, last_ok=STATE["last_ok"], error=STATE["last_error"])
+diff --git a/backend/app/config.py b/backend/app/config.py
+index 25372c7..8f9c407 100644
+--- a/backend/app/config.py
++++ b/backend/app/config.py
+@@ -37,3 +37,10 @@ MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0, abducted=0,
+ # Trunk score used when the hips are hidden (shown as ASSUMED on screen)
+ ASSUMED_TRUNK = 1
+ TIMEZONE = os.environ.get("TZ") or "Asia/Manila"   # the clock that schedules and breaks are read in (TZ in docker-compose.yml)
++
++# Cloud copy in Supabase (see supabase/README.md). Leave SUPABASE_URL empty to run without it.
++SUPABASE_URL = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
++SUPABASE_KEY = (os.environ.get("SUPABASE_SECRET_KEY") or "").strip()   # the secret / service_role key: it stays on this computer
++SNAPSHOT_KEEP_DAYS = int(os.environ.get("SNAPSHOT_KEEP_DAYS") or 90)   # pictures older than this are deleted from the cloud
++CLOUD_EVERY = 20          # seconds between upload rounds
++LOGIN_DOMAIN = "backtrack.local"   # a PWA login is username@backtrack.local, so people log in with their username
+diff --git a/backend/app/engine.py b/backend/app/engine.py
+index 8a47e44..6db0f0c 100644
+--- a/backend/app/engine.py
++++ b/backend/app/engine.py
+@@ -236,7 +236,7 @@ class Session:
+                                self.body_hold.update(result["b"]))
+ 
+         if self.viewer:   # view-only pages feed the personal dashboards; admin pages (calibrating, recording) never do
+-            history.record(self.cam, label, frame)
++            history.record(self.cam, label, frame, points, result["final"] if result else None)
+         return dict(size=[frame.shape[1], frame.shape[0]], points=points,
+                     hands={k: v.round(1).tolist() for k, v in hands.items()},
+                     posture=label, confidence=confidence, rula=result,
+diff --git a/backend/app/history.py b/backend/app/history.py
+index 755d479..677e3ae 100644
+--- a/backend/app/history.py
++++ b/backend/app/history.py
+@@ -3,7 +3,7 @@
+ Every view-only page that watches a camera feeds its readings in here (engine.py). A reading counts for the
+ account that is seated in the seat whose camera channel is that camera, so no seat/camera link = nothing is stored.
+ A posture only counts as changed after it has lasted POSTURE_DEBOUNCE seconds, so flicker does not fill the log."""
+-import os, threading, time
++import json, os, threading, time
+ import cv2
+ from app import config, monitor
+ from app.auth import db
+@@ -14,6 +14,26 @@ LOCK = threading.Lock()
+ OPEN = {}    # camera -> the posture period that is being recorded right now
+ SEATS = {}   # camera -> (checked at, seat id, user id, monitoring state); looked up again every few seconds
+ 
++EDGES = ((5, 6), (5, 7), (7, 9), (6, 8), (8, 10), (5, 11), (6, 12), (11, 12), (0, 1), (0, 2), (1, 3), (2, 4))   # the first 13 COCO keypoints
++
++def draw_skeleton(frame, points, text=""):
++    """A copy of the picture with the keypoints and the body lines drawn on it (and a caption)."""
++    img = frame.copy()
++    k = max(1, round(min(img.shape[:2]) / 360))
++    pts = [None if p is None else (int(p[0]), int(p[1])) for p in points]
++    for a, b in EDGES:
++        if a < len(pts) and b < len(pts) and pts[a] and pts[b]:
++            cv2.line(img, pts[a], pts[b], (255, 255, 255), 2 * k, cv2.LINE_AA)
++    if len(pts) > 6 and pts[0] and pts[5] and pts[6]:   # the neck
++        cv2.line(img, pts[0], ((pts[5][0] + pts[6][0]) // 2, (pts[5][1] + pts[6][1]) // 2), (255, 255, 255), 2 * k, cv2.LINE_AA)
++    for p in pts:
++        if p:
++            cv2.circle(img, p, 4 * k, (0, 0, 0), -1, cv2.LINE_AA); cv2.circle(img, p, 3 * k, (0, 220, 255), -1, cv2.LINE_AA)
++    if text:
++        cv2.putText(img, text, (12 * k, 28 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * k, (0, 0, 0), 4 * k, cv2.LINE_AA)
++        cv2.putText(img, text, (12 * k, 28 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.8 * k, (255, 255, 255), 2 * k, cv2.LINE_AA)
++    return img
++
+ def _who(cam, now):
+     seen = SEATS.get(cam)
+     if not seen or now - seen[0] > 5:
+@@ -36,22 +56,30 @@ def _start(seat, user, posture, at, now):
+     with db() as c:
+         rid = c.execute("INSERT INTO posture_log(user_id, seat_id, posture, started, ended) VALUES(?,?,?,?,?)",
+                         (user, seat, posture, at, at)).lastrowid
+-    return dict(id=rid, user=user, posture=posture, start=at, seen=now, pending=None, wrote=now, snap=False)
++    return dict(id=rid, user=user, posture=posture, start=at, seen=now, pending=None, wrote=now, snap=False, r_sum=0.0, r_n=0, r_max=None)
+ 
+ def _flush(cur, end):
+     with db() as c:
+-        c.execute("UPDATE posture_log SET ended=? WHERE id=?", (end, cur["id"]))
++        c.execute("UPDATE posture_log SET ended=?, rula_sum=?, rula_n=?, rula_max=? WHERE id=?",
++                  (end, cur["r_sum"], cur["r_n"], cur["r_max"], cur["id"]))
+     cur["wrote"] = time.time()
+ 
+-def _snapshot(cur, frame):
++def _snapshot(cur, frame, points, rula, now):
+     cur["snap"] = True   # one try per period, even if saving fails
+     os.makedirs(config.SNAPSHOT_DIR, exist_ok=True)
+     name = f"{cur['id']}.jpg"
++    if points:
++        frame = draw_skeleton(frame, points, f"{cur['posture'].replace('_', ' ')}" + (f" | RULA {rula}" if rula else ""))
+     if cv2.imwrite(os.path.join(config.SNAPSHOT_DIR, name), frame, [cv2.IMWRITE_JPEG_QUALITY, 80]):
++        kp = json.dumps(dict(size=[frame.shape[1], frame.shape[0]], points=points, rula=rula)) if points else None
+         with db() as c:
+-            c.execute("UPDATE posture_log SET snapshot=? WHERE id=?", (name, cur["id"]))
++            c.execute("UPDATE posture_log SET snapshot=?, keypoints=?, snap_at=? WHERE id=?", (name, kp, now, cur["id"]))
++
++def _rula(cur, rula):
++    if rula:   # the RULA score of this reading, averaged over the period when it is uploaded
++        cur["r_sum"] += rula; cur["r_n"] += 1; cur["r_max"] = max(cur["r_max"] or 0, rula)
+ 
+-def _record(cam, posture, frame, now):
++def _record(cam, posture, frame, now, points=None, rula=None):
+     seat, user, mon = _who(cam, now)
+     if user is not None and monitor.paused(mon):   # on a break or outside the scheduled times: close the current period and wait
+         user = None
+@@ -63,31 +91,34 @@ def _record(cam, posture, frame, now):
+     if user is None:
+         return
+     if cur is None:
+-        OPEN[cam] = _start(seat, user, posture, now, now)
++        OPEN[cam] = cur = _start(seat, user, posture, now, now)
++        _rula(cur, rula)
+         return
+     cur["seen"] = now
+     if posture == cur["posture"]:
+         cur["pending"] = None
++        _rula(cur, rula)
+     elif cur["pending"] and cur["pending"][0] == posture:
+         if now - cur["pending"][1] >= config.POSTURE_DEBOUNCE:   # it has lasted: the change counts from when it began
+             at = cur["pending"][1]
+             _flush(cur, at)
+             OPEN[cam] = cur = _start(seat, user, posture, at, now)
++            _rula(cur, rula)
+     else:
+         cur["pending"] = (posture, now)
+     if now - cur["wrote"] >= 2:
+         _flush(cur, now)
+     if (frame is not None and not cur["snap"] and cur["posture"] != GOOD and posture == cur["posture"]
+             and now - cur["start"] >= config.SNAPSHOT_AFTER):
+-        _snapshot(cur, frame)
++        _snapshot(cur, frame, points, rula, now)
+ 
+-def record(cam, posture, frame=None):
++def record(cam, posture, frame=None, points=None, rula=None):
+     """One reading of one camera. Safe to call from any thread, and from several pages watching the same camera."""
+     if posture not in POSTURES:
+         return
+     with LOCK:
+         try:
+-            _record(cam, posture, frame, time.time())
++            _record(cam, posture, frame, time.time(), points, rula)
+         except Exception as e:   # the history must never stop the live picture
+             print("history stopped:", repr(e), flush=True)
+ 
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 842211d..8264807 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, HTTPException, Response, WebSocket, WebSoc
+ from fastapi.responses import StreamingResponse
+ from pydantic import BaseModel
+ from fastapi.concurrency import run_in_threadpool
+-from app import admin, auth, config, dvr, fuse, station
++from app import admin, auth, cloud, config, dvr, fuse, station
+ from app.camera import Camera
+ from app.engine import Models, Session
+ from app.trainer import train
+@@ -19,6 +19,7 @@ async def lifespan(app):
+     global models
+     models = Models()  # downloads the model files on first start
+     auth.init_db()
++    cloud.start()   # uploads to Supabase when SUPABASE_URL and SUPABASE_SECRET_KEY are set
+     cameras[:] = [Camera(url) for url in config.CAMERA_URLS]
+     yield
+ 
+diff --git a/docker-compose.yml b/docker-compose.yml
+index 078de98..a214c23 100644
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -3,6 +3,9 @@ services:
+     build: ./backend
+     environment:
+       TZ: ${TZ:-Asia/Manila}   # schedule times are read in this time zone
++      SUPABASE_URL: ${SUPABASE_URL:-}   # the cloud copy; leave empty to run without it (see supabase/README.md)
++      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
++      SNAPSHOT_KEEP_DAYS: ${SNAPSHOT_KEEP_DAYS:-90}
+       CAMERA_URL: ${CAMERA_URL:-}
+       CAMERA_URL_2: ${CAMERA_URL_2:-}
+       CAMERA_URL_3: ${CAMERA_URL_3:-}
+diff --git a/frontend/src/AddUser.jsx b/frontend/src/AddUser.jsx
+index 196b5ae..52dab49 100644
+--- a/frontend/src/AddUser.jsx
++++ b/frontend/src/AddUser.jsx
+@@ -8,7 +8,7 @@ const STEPS = ['Details', 'Station', 'Schedule']
+ 
+ // Creating an account is one flow: details, then the seat on the floor plan, then the monitoring dates, times and break.
+ // Only a person with the User role is monitored, so admins and PT staff stop after step 1.
+-export default function AddUser({ users, onClose, onSaved }) {
++export default function AddUser({ users, cloud, onClose, onSaved }) {
+   const [step, setStep] = useState(0), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+   const [f, setF] = useState({ username: '', full_name: '', email: '', role: 'user', password: '' })
+   const [seats, setSeats] = useState([]), [seat, setSeat] = useState(null), [plan, setPlan] = useState(emptyPlan())
+@@ -62,6 +62,7 @@ export default function AddUser({ users, onClose, onSaved }) {
+           <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
+           <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+           <label>Password (8 characters or more)<input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
++          {cloud?.enabled && <p className="note">This password is also their PWA login password (username {f.username.trim() || '…'}). They have to change it at their first login.</p>}
+           {!monitored && <p className="note">Only people with the User role get a station and a monitoring schedule.</p>}
+         </>}
+ 
+diff --git a/frontend/src/AdminTabs.jsx b/frontend/src/AdminTabs.jsx
+index e8a17f4..9aa7406 100644
+--- a/frontend/src/AdminTabs.jsx
++++ b/frontend/src/AdminTabs.jsx
+@@ -27,7 +27,7 @@ const STATUS = u => (u.active ? 'Active' : 'Disabled')
+ const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
+ 
+ // Change an existing account. New accounts go through the AddUser steps.
+-function UserForm({ user, users, onClose, onSaved }) {
++function UserForm({ user, users, cloud, onClose, onSaved }) {
+   const [f, setF] = useState({ username: user.username, full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
+   const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
+   const set = k => e => setF({ ...f, [k]: e.target.value })
+@@ -55,6 +55,8 @@ function UserForm({ user, users, onClose, onSaved }) {
+         </div>
+         <label>New password (leave empty to keep the old one)
+           <input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
++        {cloud?.enabled && <p className="note">{user.cloud ? 'A new password is also the PWA password. The person has to change it when they next log in to the PWA.'
++          : 'This account has no PWA login yet. Set a password to create it.'}</p>}
+         {err && <p className="err">{err}</p>}
+         <div className="row"><button type="submit" disabled={busy}>Save</button><button type="button" onClick={onClose}>Cancel</button></div>
+       </form>
+@@ -82,12 +84,29 @@ function PopMenu({ at, items, close }) {
+   </>, document.body)
+ }
+ 
++const ago = ts => { const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago` }
++
++// Where the cloud copy (Supabase) stands: connected, waiting for internet, or not set up.
++function CloudLine({ st, sync }) {
++  if (!st) return null
++  const [kind, text] = !st.enabled ? ['off', 'Cloud copy is off. Put SUPABASE_URL and SUPABASE_SECRET_KEY in the .env file to turn it on.']
++    : st.online === false ? ['bad', `No connection to the cloud. ${st.waiting} waiting; everything uploads when the internet is back.`]
++    : st.error ? ['bad', `Cloud problem: ${st.error}`]
++    : st.waiting ? ['wait', `Uploading to the cloud… ${st.waiting} waiting`]
++    : ['ok', `Cloud copy is up to date${st.last_ok ? ` (checked ${ago(st.last_ok)})` : ''}`]
++  return (
++    <div className={`cloudline ${kind}`}><i className="cdot" /><span>{text}{st.enabled && st.unlinked > 0 && ` ${st.unlinked} ${st.unlinked === 1 ? 'account has' : 'accounts have'} no PWA login yet: open Edit account and set a password.`}</span>
++      {st.enabled && <button type="button" onClick={sync}>Sync now</button>}</div>
++  )
++}
++
+ export function UsersTab() {
+   const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
+   const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
+-  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null)
+-  const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
+-  useEffect(() => { load() }, [])
++  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null), [cloud, setCloud] = useState(null)
++  const loadCloud = () => get('/api/admin/cloud').then(setCloud).catch(() => {})
++  const load = () => { get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message)); loadCloud() }
++  useEffect(() => { load(); const t = setInterval(loadCloud, 10000); return () => clearInterval(t) }, [])
+   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
+   const shown = users
+     .filter(u => (!roleF || u.role === roleF) && (!statusF || STATUS(u) === statusF) &&
+@@ -160,8 +179,9 @@ export function UsersTab() {
+         {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
+       </div>
+       <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account. Right-click a row for more actions.</p>
+-      {form === null && <AddUser users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+-      {form && <UserForm user={form} users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
++      {form === null && <AddUser users={users} cloud={cloud} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
++      {form && <UserForm user={form} users={users} cloud={cloud} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
++      <CloudLine st={cloud} sync={() => post('/api/admin/cloud/sync', {}).then(() => setTimeout(loadCloud, 1500))} />
+       {menu && <PopMenu at={menu} items={menu.items} close={() => setMenu(null)} />}
+       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
+     </div>
+diff --git a/frontend/src/styles.css b/frontend/src/styles.css
+index d423aae..8b23aa1 100644
+--- a/frontend/src/styles.css
++++ b/frontend/src/styles.css
+@@ -261,3 +261,10 @@ table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width:
+ @media (prefers-reduced-motion: reduce) { .popmenu { animation: none; } }
+ .secpage:has(> .users) { display: flex; flex-direction: column; }
+ .secpage > .users { flex: 1; }   /* the whole page answers to the right-click menu */
++
++/* cloud status line */
++.cloudline { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; font-size: .88rem; color: var(--muted); }
++.cloudline span { flex: 1; } .cloudline button { padding: 4px 12px; font-size: .82rem; border-radius: 999px; }
++.cdot { width: 9px; height: 9px; border-radius: 50%; background: #a1a1aa; flex: none; }
++.cloudline.ok .cdot { background: #10b981; } .cloudline.wait .cdot { background: #f59e0b; animation: pulse 1.2s ease-in-out infinite; } .cloudline.bad .cdot { background: #ef4444; }
++@keyframes pulse { 50% { opacity: .35; } } @media (prefers-reduced-motion: reduce) { .cdot { animation: none !important; } }
+diff --git a/supabase/README.md b/supabase/README.md
+new file mode 100644
+index 0000000..1e87963
+--- /dev/null
++++ b/supabase/README.md
+@@ -0,0 +1,13 @@
++# Supabase setup for the BackTrack Hub
++
++1. Supabase dashboard > your project > **SQL Editor** > New query. Paste all of `supabase/setup.sql` and press **Run**. Running it again is safe.
++2. **Project Settings > API Keys**: copy the **Project URL** and the **Secret key** (`sb_secret_...`; the legacy `service_role` key also works).
++3. In the BackTrack folder, copy `.env.example` to `.env` and fill in `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. `.env` is ignored by git. **Never put the secret key in the PWA or on GitHub.**
++4. `docker compose up --build`. In the admin dashboard, Users shows the cloud status.
++
++How it works
++- New accounts get a PWA login automatically: the username plus `@backtrack.local` is the login in Supabase, and the password is the one the admin typed. The person has to change it at their first login (`must_change_password`).
++- Accounts that already existed are only linked once an admin opens **Edit account** and sets a password for them.
++- Seats, schedules, posture logs, daily totals and snapshot pictures (with keypoints) are uploaded every 20 seconds. If there is no internet they wait on the Hub and upload later.
++- Pictures older than `SNAPSHOT_KEEP_DAYS` (90) are removed from Supabase once a day. Totals and logs are kept.
++- The free Supabase plan pauses a project after about a week with no activity.
+diff --git a/supabase/setup.sql b/supabase/setup.sql
+new file mode 100644
+index 0000000..3c70261
+--- /dev/null
++++ b/supabase/setup.sql
+@@ -0,0 +1,189 @@
++-- ============================================================================
++-- BackTrack: Supabase setup
++-- Paste this whole file into  Supabase > SQL Editor > New query  and press Run.
++-- It is safe to run again: it only adds what is missing and refreshes the rules.
++-- ============================================================================
++
++-- ---------- 1. Tables ----------------------------------------------------------
++
++-- One row per account. The login itself (password) lives in Supabase's own auth.users;
++-- people log in to the PWA as  username@backtrack.local  (the PWA adds the ending for them).
++create table if not exists public.profiles (
++  id                   uuid primary key references auth.users (id) on delete cascade,
++  hub_user_id          integer,                                   -- the account's number on the Hub computer
++  username             text not null,
++  full_name            text not null default '',
++  email                text,                                      -- the person's real email, only for the admin's records
++  role                 text not null check (role in ('admin', 'user', 'pt')),
++  active               boolean not null default true,
++  must_change_password boolean not null default true,             -- the PWA asks for a new password while this is true
++  consented_at         timestamptz,                               -- when the person agreed to being monitored (null = not yet)
++  created_at           timestamptz not null default now()
++);
++create unique index if not exists profiles_username_key on public.profiles (lower(username));
++
++-- The 17 stations ("Station B4") and who sits at each.
++create table if not exists public.seats (
++  id        integer primary key,
++  code      text not null,
++  cam       integer,                                              -- camera channel on the Hub
++  available boolean not null default true,
++  user_id   uuid references public.profiles (id) on delete set null
++);
++create index if not exists seats_user_idx on public.seats (user_id);
++
++-- Monitoring times. day = a date; day empty = repeats every week on that weekday (0 = Monday).
++create table if not exists public.schedules (
++  id          bigint generated always as identity primary key,
++  user_id     uuid not null references public.profiles (id) on delete cascade,
++  day         date,
++  weekday     smallint not null check (weekday between 0 and 6),
++  start_time  time not null,
++  end_time    time not null,
++  break_start time,                                               -- monitoring pauses from break_start to break_end
++  break_end   time,
++  check (end_time > start_time)
++);
++create index if not exists schedules_user_idx on public.schedules (user_id, day);
++
++-- Every stretch of one posture. The RULA score is averaged over the stretch.
++create table if not exists public.posture_log (
++  id        bigint generated always as identity primary key,
++  hub_key   text not null unique,                                 -- names the row on the Hub, so a re-upload never doubles it
++  user_id   uuid not null references public.profiles (id) on delete cascade,
++  seat_id   integer,
++  posture   text not null check (posture in ('upright', 'leanback', 'slouching', 'leaning_sideways')),
++  started   timestamptz not null,
++  ended     timestamptz not null,
++  day       date not null,                                        -- the day it began, in the Hub's time zone
++  rula_avg  numeric(3, 1),
++  rula_max  smallint,
++  samples   integer not null default 0
++);
++create index if not exists posture_log_user_day_idx on public.posture_log (user_id, day);
++
++-- Total time per posture per person per day (what the day, week and month charts read).
++create table if not exists public.daily_posture (
++  user_id uuid not null references public.profiles (id) on delete cascade,
++  day     date not null,
++  posture text not null check (posture in ('upright', 'leanback', 'slouching', 'leaning_sideways')),
++  seconds integer not null default 0,
++  minutes numeric(8, 1) generated always as (round(seconds / 60.0, 1)) stored,
++  primary key (user_id, day, posture)
++);
++
++-- One line per person per day: totals and the RULA average.
++create table if not exists public.daily_summary (
++  user_id          uuid not null references public.profiles (id) on delete cascade,
++  day              date not null,
++  observed_seconds integer not null default 0,
++  upright_seconds  integer not null default 0,
++  rula_avg         numeric(3, 1),
++  rula_max         smallint,
++  changes          integer not null default 0,
++  snapshots        integer not null default 0,
++  primary key (user_id, day)
++);
++
++-- Pictures of bad posture: the picture is in Storage (bucket "snapshots"), the keypoints are kept here as numbers too.
++-- keypoints = {"size": [width, height], "points": [[x, y] or null, ... 13 points], "rula": 5}
++create table if not exists public.snapshots (
++  id         uuid primary key default gen_random_uuid(),
++  hub_key    text not null unique,
++  user_id    uuid not null references public.profiles (id) on delete cascade,
++  taken_at   timestamptz not null,
++  day        date not null,
++  posture    text not null,
++  rula       smallint,
++  path       text not null,                                       -- <user id>/<day>/<time>-<n>.jpg inside the bucket
++  keypoints  jsonb,
++  created_at timestamptz not null default now()
++);
++create index if not exists snapshots_user_time_idx on public.snapshots (user_id, taken_at desc);
++
++-- ---------- 2. Week and month totals (for the comparisons) ---------------------
++create or replace view public.weekly_summary with (security_invoker = true) as
++  select user_id,
++         date_trunc('week', day)::date                                 as week,
++         sum(observed_seconds)                                         as observed_seconds,
++         sum(upright_seconds)                                          as upright_seconds,
++         round(100.0 * sum(upright_seconds) / nullif(sum(observed_seconds), 0), 1) as upright_pct,
++         round(avg(rula_avg), 1)                                       as rula_avg,
++         sum(snapshots)                                                as snapshots
++  from public.daily_summary group by user_id, date_trunc('week', day);
++
++create or replace view public.monthly_summary with (security_invoker = true) as
++  select user_id,
++         date_trunc('month', day)::date                                as month,
++         sum(observed_seconds)                                         as observed_seconds,
++         sum(upright_seconds)                                          as upright_seconds,
++         round(100.0 * sum(upright_seconds) / nullif(sum(observed_seconds), 0), 1) as upright_pct,
++         round(avg(rula_avg), 1)                                       as rula_avg,
++         sum(snapshots)                                                as snapshots
++  from public.daily_summary group by user_id, date_trunc('month', day);
++
++-- ---------- 3. Who may see what -------------------------------------------------
++-- The Hub writes with the secret key, which skips these rules.
++-- The PWA uses a logged-in person's key: it can only READ, and only its own rows (admins read everyone's).
++
++create or replace function public.is_admin() returns boolean
++language sql stable security definer set search_path = public as $$
++  select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin' and active);
++$$;
++revoke all on function public.is_admin() from public, anon;
++grant execute on function public.is_admin() to authenticated;
++
++alter table public.profiles       enable row level security;
++alter table public.seats          enable row level security;
++alter table public.schedules      enable row level security;
++alter table public.posture_log    enable row level security;
++alter table public.daily_posture  enable row level security;
++alter table public.daily_summary  enable row level security;
++alter table public.snapshots      enable row level security;
++
++drop policy if exists "read own profile"  on public.profiles;
++drop policy if exists "read own seat"     on public.seats;
++drop policy if exists "read own schedule" on public.schedules;
++drop policy if exists "read own log"      on public.posture_log;
++drop policy if exists "read own days"     on public.daily_posture;
++drop policy if exists "read own summary"  on public.daily_summary;
++drop policy if exists "read own snapshots" on public.snapshots;
++
++create policy "read own profile"   on public.profiles      for select to authenticated using (id = auth.uid()      or public.is_admin());
++create policy "read own seat"      on public.seats         for select to authenticated using (user_id = auth.uid() or public.is_admin());
++create policy "read own schedule"  on public.schedules     for select to authenticated using (user_id = auth.uid() or public.is_admin());
++create policy "read own log"       on public.posture_log   for select to authenticated using (user_id = auth.uid() or public.is_admin());
++create policy "read own days"      on public.daily_posture for select to authenticated using (user_id = auth.uid() or public.is_admin());
++create policy "read own summary"   on public.daily_summary for select to authenticated using (user_id = auth.uid() or public.is_admin());
++create policy "read own snapshots" on public.snapshots     for select to authenticated using (user_id = auth.uid() or public.is_admin());
++
++-- No insert / update / delete policies exist, and the permissions are taken away as well.
++revoke all on all tables in schema public from anon, authenticated;
++grant select on public.profiles, public.seats, public.schedules, public.posture_log, public.daily_posture,
++                public.daily_summary, public.snapshots, public.weekly_summary, public.monthly_summary to authenticated;
++
++-- The only two things a person may change themselves, through these two functions:
++create or replace function public.mark_password_changed() returns void
++language sql security definer set search_path = public as $$
++  update public.profiles set must_change_password = false where id = auth.uid();
++$$;
++create or replace function public.record_consent() returns void
++language sql security definer set search_path = public as $$
++  update public.profiles set consented_at = coalesce(consented_at, now()) where id = auth.uid();
++$$;
++revoke all on function public.mark_password_changed() from public, anon;
++revoke all on function public.record_consent()        from public, anon;
++grant execute on function public.mark_password_changed() to authenticated;
++grant execute on function public.record_consent()        to authenticated;
++
++-- ---------- 4. Picture storage (private) ---------------------------------------
++insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
++values ('snapshots', 'snapshots', false, 2097152, array['image/jpeg'])
++on conflict (id) do update set public = false, file_size_limit = 2097152, allowed_mime_types = array['image/jpeg'];
++
++drop policy if exists "read own snapshot files" on storage.objects;
++create policy "read own snapshot files" on storage.objects for select to authenticated
++  using (bucket_id = 'snapshots' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
++-- Only the Hub uploads and deletes pictures (it deletes the ones older than SNAPSHOT_KEEP_DAYS every day).
++
++-- Done. Next: Project Settings > API Keys, copy the Project URL and the Secret key into the Hub's .env file.

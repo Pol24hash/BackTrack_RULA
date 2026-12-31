@@ -2,7 +2,7 @@
 import datetime, re, time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from app import config, history, monitor
+from app import cloud, config, history, monitor
 from app.auth import ROLES, check_new_password, check_username, db, hash_pw, require_admin
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])   # every route here needs an admin login
@@ -91,8 +91,18 @@ def other_admins(c, uid):
 @router.get("/users")
 def users():
     with db() as c:
-        return [dict(r) for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, s.id AS seat_id, s.code AS seat_code
+        return [{**dict(r), "cloud": bool(r["cloud"])} for r in c.execute("""SELECT u.id, u.username, u.full_name, u.email, u.role, u.active, u.cloud_id IS NOT NULL AS cloud,
+            s.id AS seat_id, s.code AS seat_code
             FROM users u LEFT JOIN seats s ON s.user_id = u.id ORDER BY u.role, u.username""")]
+
+@router.get("/cloud")
+def cloud_status():
+    return cloud.status()
+
+@router.post("/cloud/sync")
+def cloud_sync():
+    cloud.WAKE.set()
+    return {"ok": True}
 
 @router.post("/users")
 def add_user(b: NewUser):
@@ -122,6 +132,7 @@ def add_user(b: NewUser):
             c.execute("UPDATE seats SET user_id=? WHERE id=?", (uid, b.seat_id))
         if plan:
             add_plan(c, uid, *plan)
+    cloud.sync_user(uid, b.password)   # also uploads the seat and the schedule once the account exists there
     return {"ok": True, "id": uid}
 
 @router.put("/users/{uid}")
@@ -153,6 +164,8 @@ def change_user(uid: int, b: UserChange, me=Depends(require_admin)):
                   (name, (b.full_name if b.full_name is not None else u["full_name"]).strip()[:80],
                    clean_email(b.email) if b.email is not None else u["email"], role, active,
                    hash_pw(b.password) if b.password is not None else u["pw"], uid))
+    cloud.sync_user(uid, b.password, temp=uid != me["id"])   # people set their own password only for themselves
+    cloud.sync_seats(); cloud.sync_schedules(uid)
     return {"ok": True}
 
 @router.delete("/users/{uid}")
@@ -167,6 +180,8 @@ def delete_user(uid: int, me=Depends(require_admin)):
             raise HTTPException(400, "There must be at least one active administrator")
         history.forget_user(c, uid)   # their saved pictures go too
         c.execute("DELETE FROM users WHERE id=?", (uid,))
+    cloud.forget_user(u["cloud_id"])
+    cloud.sync_seats()
     return {"ok": True}
 
 @router.get("/schedules")
@@ -195,12 +210,16 @@ def add_slot(b: NewSlot):
                 raise HTTPException(409, "This overlaps another schedule of the same person")
             c.execute("INSERT INTO schedules(user_id, weekday, start_time, end_time, break_start, break_end) VALUES(?,?,?,?,?,?)",
                       (b.user_id, b.weekday, b.start, b.end, bs, be))
+    cloud.sync_schedules(b.user_id)
     return {"ok": True}
 
 @router.delete("/schedules/{sid}")
 def delete_slot(sid: int):
     with db() as c:
+        r = c.execute("SELECT user_id FROM schedules WHERE id=?", (sid,)).fetchone()
         c.execute("DELETE FROM schedules WHERE id=?", (sid,))
+    if r:
+        cloud.sync_schedules(r["user_id"])
     return {"ok": True}
 
 @router.get("/seats")
@@ -238,6 +257,7 @@ def change_seat(sid: int, b: SeatChange):
                 if c.execute("SELECT 1 FROM seats WHERE cam=? AND id<>?", (cam, sid)).fetchone():
                     raise HTTPException(409, f"Another seat already uses camera channel {cam}")
         c.execute("UPDATE seats SET available=?, user_id=?, cam=? WHERE id=?", (available, user_id, cam, sid))
+    cloud.sync_seats()
     return {"ok": True}
 
 @router.get("/seats/{sid}/preview")

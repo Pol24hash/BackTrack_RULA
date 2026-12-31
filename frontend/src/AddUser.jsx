@@ -8,7 +8,7 @@ const STEPS = ['Details', 'Station', 'Schedule']
 
 // Creating an account is one flow: details, then the seat on the floor plan, then the monitoring dates, times and break.
 // Only a person with the User role is monitored, so admins and PT staff stop after step 1.
-export default function AddUser({ users, onClose, onSaved }) {
+export default function AddUser({ users, cloud, onClose, onSaved }) {
   const [step, setStep] = useState(0), [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const [f, setF] = useState({ username: '', full_name: '', email: '', role: 'user', password: '' })
   const [seats, setSeats] = useState([]), [seat, setSeat] = useState(null), [plan, setPlan] = useState(emptyPlan())
@@ -62,6 +62,7 @@ export default function AddUser({ users, onClose, onSaved }) {
           <label>Email (optional)<input type="email" value={f.email} onChange={set('email')} /></label>
           <label>Role<select value={f.role} onChange={set('role')}>{Object.entries(ROLE).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           <label>Password (8 characters or more)<input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
+          {cloud?.enabled && <p className="note">This password is also their PWA login password (username {f.username.trim() || '…'}). They have to change it at their first login.</p>}
           {!monitored && <p className="note">Only people with the User role get a station and a monitoring schedule.</p>}
         </>}
 

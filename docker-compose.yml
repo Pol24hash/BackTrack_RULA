@@ -3,6 +3,9 @@ services:
     build: ./backend
     environment:
       TZ: ${TZ:-Asia/Manila}   # schedule times are read in this time zone
+      SUPABASE_URL: ${SUPABASE_URL:-}   # the cloud copy; leave empty to run without it (see supabase/README.md)
+      SUPABASE_SECRET_KEY: ${SUPABASE_SECRET_KEY:-}
+      SNAPSHOT_KEEP_DAYS: ${SNAPSHOT_KEEP_DAYS:-90}
       CAMERA_URL: ${CAMERA_URL:-}
       CAMERA_URL_2: ${CAMERA_URL_2:-}
       CAMERA_URL_3: ${CAMERA_URL_3:-}

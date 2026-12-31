@@ -38,7 +38,16 @@ def init_db():
             user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL, cam INTEGER);
         CREATE TABLE IF NOT EXISTS posture_log(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             seat_id INTEGER, posture TEXT NOT NULL, started REAL NOT NULL, ended REAL NOT NULL, snapshot TEXT);
-        CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);""")
+        CREATE INDEX IF NOT EXISTS posture_log_user ON posture_log(user_id, started);
+        CREATE TABLE IF NOT EXISTS outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL DEFAULT '{}',
+            created REAL NOT NULL, tries INTEGER NOT NULL DEFAULT 0, last_error TEXT, UNIQUE(kind, key));
+        CREATE TABLE IF NOT EXISTS cloud_state(key TEXT PRIMARY KEY, value TEXT);""")
+        for col, typ in (("rula_sum", "REAL NOT NULL DEFAULT 0"), ("rula_n", "INTEGER NOT NULL DEFAULT 0"), ("rula_max", "INTEGER"),
+                         ("keypoints", "TEXT"), ("snap_at", "REAL"), ("synced", "INTEGER NOT NULL DEFAULT 0"), ("snap_synced", "INTEGER NOT NULL DEFAULT 0")):
+            if col not in {r["name"] for r in c.execute("PRAGMA table_info(posture_log)")}:   # added for the RULA score, keypoints and the cloud copy
+                c.execute(f"ALTER TABLE posture_log ADD COLUMN {col} {typ}")
+        if "cloud_id" not in {r["name"] for r in c.execute("PRAGMA table_info(users)")}:   # the account's id in Supabase
+            c.execute("ALTER TABLE users ADD COLUMN cloud_id TEXT")
         have = {r["name"] for r in c.execute("PRAGMA table_info(schedules)")}
         for col in ("day", "break_start", "break_end"):   # dated schedules with a break; old rows keep day = NULL and repeat weekly
             if col not in have:
@@ -124,6 +133,8 @@ def setup(b: Setup, response: Response):
             raise HTTPException(409, "An account already exists")
         uid = c.execute("INSERT INTO users(username, full_name, role, pw) VALUES(?,?,?,?)",
                         (b.username, b.full_name.strip()[:80], "admin", hash_pw(b.password))).lastrowid
+    from app import cloud   # imported here because cloud.py needs this module
+    cloud.sync_user(uid, b.password, temp=False)   # the first admin chose this password themselves
     start_session(response, uid)
     return {"ok": True}
 

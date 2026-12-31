@@ -27,7 +27,7 @@ const STATUS = u => (u.active ? 'Active' : 'Disabled')
 const SORT = { name: u => (u.full_name || u.username).toLowerCase(), email: u => u.email.toLowerCase(), username: u => u.username.toLowerCase(), status: STATUS, role: u => ROLE[u.role], seat: u => u.seat_code || '~' }
 
 // Change an existing account. New accounts go through the AddUser steps.
-function UserForm({ user, users, onClose, onSaved }) {
+function UserForm({ user, users, cloud, onClose, onSaved }) {
   const [f, setF] = useState({ username: user.username, full_name: user.full_name, email: user.email, role: user.role, active: user.active, password: '' })
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false)
   const set = k => e => setF({ ...f, [k]: e.target.value })
@@ -55,6 +55,8 @@ function UserForm({ user, users, onClose, onSaved }) {
         </div>
         <label>New password (leave empty to keep the old one)
           <input type="password" value={f.password} onChange={set('password')} autoComplete="new-password" /></label>
+        {cloud?.enabled && <p className="note">{user.cloud ? 'A new password is also the PWA password. The person has to change it when they next log in to the PWA.'
+          : 'This account has no PWA login yet. Set a password to create it.'}</p>}
         {err && <p className="err">{err}</p>}
         <div className="row"><button type="submit" disabled={busy}>Save</button><button type="button" onClick={onClose}>Cancel</button></div>
       </form>
@@ -82,12 +84,29 @@ function PopMenu({ at, items, close }) {
   </>, document.body)
 }
 
+const ago = ts => { const s = Math.max(0, Math.round(Date.now() / 1000 - ts)); return s < 90 ? 'just now' : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago` }
+
+// Where the cloud copy (Supabase) stands: connected, waiting for internet, or not set up.
+function CloudLine({ st, sync }) {
+  if (!st) return null
+  const [kind, text] = !st.enabled ? ['off', 'Cloud copy is off. Put SUPABASE_URL and SUPABASE_SECRET_KEY in the .env file to turn it on.']
+    : st.online === false ? ['bad', `No connection to the cloud. ${st.waiting} waiting; everything uploads when the internet is back.`]
+    : st.error ? ['bad', `Cloud problem: ${st.error}`]
+    : st.waiting ? ['wait', `Uploading to the cloud… ${st.waiting} waiting`]
+    : ['ok', `Cloud copy is up to date${st.last_ok ? ` (checked ${ago(st.last_ok)})` : ''}`]
+  return (
+    <div className={`cloudline ${kind}`}><i className="cdot" /><span>{text}{st.enabled && st.unlinked > 0 && ` ${st.unlinked} ${st.unlinked === 1 ? 'account has' : 'accounts have'} no PWA login yet: open Edit account and set a password.`}</span>
+      {st.enabled && <button type="button" onClick={sync}>Sync now</button>}</div>
+  )
+}
+
 export function UsersTab() {
   const [users, setUsers] = useState([]), [msg, setMsg] = useState(''), [viewing, setViewing] = useState(null), [form, setForm] = useState(undefined)
   const [q, setQ] = useState(''), [roleF, setRoleF] = useState(''), [statusF, setStatusF] = useState(''), [sort, setSort] = useState({ key: 'role', dir: 1 })
-  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null)
-  const load = () => get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message))
-  useEffect(() => { load() }, [])
+  const [picked, setPicked] = useState(new Set()), [menu, setMenu] = useState(null), [cloud, setCloud] = useState(null)
+  const loadCloud = () => get('/api/admin/cloud').then(setCloud).catch(() => {})
+  const load = () => { get('/api/admin/users').then(setUsers).catch(e => setMsg(e.message)); loadCloud() }
+  useEffect(() => { load(); const t = setInterval(loadCloud, 10000); return () => clearInterval(t) }, [])
   const run = async (fn, ok = '') => { try { await fn(); setMsg(ok) } catch (e) { setMsg(e.message) } load() }
   const shown = users
     .filter(u => (!roleF || u.role === roleF) && (!statusF || STATUS(u) === statusF) &&
@@ -160,8 +179,9 @@ export function UsersTab() {
         {!shown.length && <p className="note empty">{users.length ? 'No accounts match.' : 'Loading…'}</p>}
       </div>
       <p className="note">Admin: manages this dashboard. User: the person who is monitored; double-click a User to open their dashboard. PT: staff account. Right-click a row for more actions.</p>
-      {form === null && <AddUser users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
-      {form && <UserForm user={form} users={users} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {form === null && <AddUser users={users} cloud={cloud} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      {form && <UserForm user={form} users={users} cloud={cloud} onClose={() => setForm(undefined)} onSaved={t => { setForm(undefined); setMsg(t); load() }} />}
+      <CloudLine st={cloud} sync={() => post('/api/admin/cloud/sync', {}).then(() => setTimeout(loadCloud, 1500))} />
       {menu && <PopMenu at={menu} items={menu.items} close={() => setMenu(null)} />}
       {viewing != null && createPortal(<Dashboard uid={viewing} onClose={() => setViewing(null)} />, document.body)}
     </div>

@@ -37,3 +37,10 @@ MANUAL = dict(wrist_twist=1, wrist_midline=0, shoulder_raised=0, abducted=0,
 # Trunk score used when the hips are hidden (shown as ASSUMED on screen)
 ASSUMED_TRUNK = 1
 TIMEZONE = os.environ.get("TZ") or "Asia/Manila"   # the clock that schedules and breaks are read in (TZ in docker-compose.yml)
+
+# Cloud copy in Supabase (see supabase/README.md). Leave SUPABASE_URL empty to run without it.
+SUPABASE_URL = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+SUPABASE_KEY = (os.environ.get("SUPABASE_SECRET_KEY") or "").strip()   # the secret / service_role key: it stays on this computer
+SNAPSHOT_KEEP_DAYS = int(os.environ.get("SNAPSHOT_KEEP_DAYS") or 90)   # pictures older than this are deleted from the cloud
+CLOUD_EVERY = 20          # seconds between upload rounds
+LOGIN_DOMAIN = "backtrack.local"   # a PWA login is username@backtrack.local, so people log in with their username

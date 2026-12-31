@@ -261,3 +261,10 @@ table.utable .chk { width: 36px; padding-right: 0; } table.utable .acts { width:
 @media (prefers-reduced-motion: reduce) { .popmenu { animation: none; } }
 .secpage:has(> .users) { display: flex; flex-direction: column; }
 .secpage > .users { flex: 1; }   /* the whole page answers to the right-click menu */
+
+/* cloud status line */
+.cloudline { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 14px; font-size: .88rem; color: var(--muted); }
+.cloudline span { flex: 1; } .cloudline button { padding: 4px 12px; font-size: .82rem; border-radius: 999px; }
+.cdot { width: 9px; height: 9px; border-radius: 50%; background: #a1a1aa; flex: none; }
+.cloudline.ok .cdot { background: #10b981; } .cloudline.wait .cdot { background: #f59e0b; animation: pulse 1.2s ease-in-out infinite; } .cloudline.bad .cdot { background: #ef4444; }
+@keyframes pulse { 50% { opacity: .35; } } @media (prefers-reduced-motion: reduce) { .cdot { animation: none !important; } }
